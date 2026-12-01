@@ -168,6 +168,7 @@ function PrimaryLinks({ inboxCount, onMore }: { inboxCount: number; onMore?: () 
       {!onMore && <NavLink to="/environments">Environments</NavLink>}
       <NavLink to="/shape">Shape</NavLink>
       <NavLink to="/investigate">Investigate</NavLink>
+      <NavLink to="/planner">Planner</NavLink>
       {onMore ? (
         <button type="button" className="nav-more" onClick={onMore}>
           More
