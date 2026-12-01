@@ -241,6 +241,7 @@ private*, *Starting a second conversation*, *The conversation links back*,
 
 **Repo:** software-factory-view. **Depends on:** Task 2.
 **Sub-issue:** #217.
+**Status:** [x] implemented on branch `factory/217-csv-import`.
 
 Add the import route, for admins and owners only. It takes one CSV file
 exported from one tab of the planning sheet, with the project, the area and

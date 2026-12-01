@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import {
   PLANNER_PRIORITIES,
+  auditLog,
   PLANNER_STATUSES,
   isPlannerKind,
   isPlannerPriority,
@@ -18,14 +20,15 @@ import {
 import { and, count, eq, inArray, ne, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { FastifyInstance } from "fastify";
-import { canWrite, orgRole, requireAuth, type AppDeps, type OrgRole, type RequestCtx } from "../context.js";
+import { canWrite, isAdmin, orgRole, requireAuth, type AppDeps, type OrgRole, type RequestCtx } from "../context.js";
+import { IMPORT_AUTHOR, parseCsv, readSheet } from "../planner-csv.js";
 
 /**
  * The planner — an organisation's own list of ideas, bugs and queries, kept
  * in Compass before (and while) they become factory work (openspec
  * 210-compass-planner). This module is the list, add and edit half of the
- * API (design "API contract", Task 2); comments, status by hand, delete and
- * the import arrive in later tasks.
+ * API (design "API contract", Task 2) and the CSV import of a sheet tab
+ * (Task 9); comments, status by hand and delete arrive in a later task.
  *
  * Every query is scoped to the caller's organisations with a WHERE clause.
  * An item of another organisation answers 404, never 403, so its existence is
@@ -37,6 +40,11 @@ const NOT_FOUND = "item not found";
 const TITLE_REQUIRED = "the title is required";
 const MAX_TITLE = 500;
 const MAX_AREA = 200;
+const ADMIN_ONLY = "only an admin or owner can do this";
+/** Design D10: one tab's CSV as text in a JSON body, up to 2 MB, at most 2 000 data rows. */
+const IMPORT_BODY_LIMIT = 2 * 1024 * 1024;
+const MAX_IMPORT_ROWS = 2000;
+const INSERT_CHUNK = 500;
 
 const SORTS = ["priority", "status", "reported"] as const;
 type PlannerSort = (typeof SORTS)[number];
@@ -332,6 +340,111 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
       .returning({ id: plannerItems.id });
     const item = await loadItem(deps, ctx, inserted[0]!.id);
     return reply.code(201).send({ item });
+  });
+
+  /**
+   * Import one tab of the planning sheet (spec "One-time CSV import of the
+   * planning sheet", design Task 9). Admins and owners only; the role is
+   * checked before the file is read. The import only inserts — it never reads
+   * an existing item for update — and every good row goes in one transaction
+   * (D10), so a failure part way adds nothing.
+   */
+  app.post<{ Body: Record<string, unknown> }>("/api/planner/import", { bodyLimit: IMPORT_BODY_LIMIT }, async (req, reply) => {
+    const ctx = await requireAuth(deps, req, reply);
+    if (!ctx) return;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    if (body.orgId !== undefined && typeof body.orgId !== "string") return reply.code(400).send({ error: "orgId must be an organisation id" });
+    if (body.projectId !== undefined && body.projectId !== null && typeof body.projectId !== "string") {
+      return reply.code(400).send({ error: "projectId must be a project id" });
+    }
+    const projectId = typeof body.projectId === "string" && body.projectId !== "" ? body.projectId : null;
+
+    let orgId: string;
+    if (typeof body.orgId === "string") {
+      if (!ctx.orgIds.includes(body.orgId)) return reply.code(404).send({ error: "organisation not found" });
+      orgId = body.orgId;
+    } else if (projectId) {
+      const rows = isUuid(projectId)
+        ? await deps.dbh.db
+            .select({ orgId: projects.orgId })
+            .from(projects)
+            .where(and(eq(projects.id, projectId), inArray(projects.orgId, ctx.orgIds)))
+            .limit(1)
+        : [];
+      if (!rows[0]) return reply.code(404).send({ error: "project not found" });
+      orgId = rows[0].orgId;
+    } else {
+      orgId = ctx.orgIds[0]!;
+    }
+
+    const role = await orgRole(deps, ctx, orgId);
+    if (!isAdmin(role)) return reply.code(403).send({ error: ADMIN_ONLY });
+
+    if (typeof body.area !== "string" || body.area.trim() === "") return reply.code(400).send({ error: "the area is required" });
+    const area = body.area.trim();
+    if (area.length > MAX_AREA) return reply.code(400).send({ error: `the area is longer than ${MAX_AREA} characters` });
+    if (!isPlannerKind(body.kind)) return reply.code(400).send({ error: "kind must be idea, bug or query" });
+    const defaultKind = body.kind;
+    if (typeof body.csv !== "string") return reply.code(400).send({ error: "csv must be the file's text" });
+    if (projectId && !(await projectInOrg(deps, orgId, projectId))) return reply.code(404).send({ error: "project not found" });
+
+    const sheet = readSheet(parseCsv(body.csv), { defaultKind, today: todayUtc() });
+    if (!sheet.ok) return reply.code(400).send({ error: sheet.error });
+    const dataRows = sheet.rows.length + sheet.skipped.length;
+    if (dataRows > MAX_IMPORT_ROWS) return reply.code(400).send({ error: `the file has more than ${MAX_IMPORT_ROWS} rows` });
+
+    // Ids are made here so each row's comments can name their item without
+    // relying on the order RETURNING hands rows back in.
+    const now = new Date();
+    const notes = [...sheet.notes];
+    for (const r of sheet.rows) {
+      if (r.title.length > MAX_TITLE) notes.push({ row: r.row, note: `title cut to ${MAX_TITLE} characters` });
+    }
+    notes.sort((a, b) => a.row - b.row);
+    const items = sheet.rows.map((r) => ({ ...r, id: randomUUID() }));
+    const itemValues = items.map((r) => ({
+      id: r.id,
+      orgId,
+      projectId,
+      area,
+      title: r.title.slice(0, MAX_TITLE),
+      kind: r.kind,
+      priority: r.priority,
+      status: r.status,
+      reportedBy: r.reportedBy,
+      reportedOn: r.reportedOn,
+      sheetNumber: r.sheetNumber,
+      createdAt: now,
+      updatedAt: now,
+    }));
+    const commentValues = items.flatMap((r) =>
+      r.comments.map((line, ordinal) => ({
+        orgId,
+        itemId: r.id,
+        entry: "comment" as const,
+        authorKind: "import" as const,
+        authorName: IMPORT_AUTHOR,
+        body: line,
+        ordinal,
+        createdAt: now,
+      })),
+    );
+    await deps.dbh.db.transaction(async (tx) => {
+      for (let i = 0; i < itemValues.length; i += INSERT_CHUNK) {
+        await tx.insert(plannerItems).values(itemValues.slice(i, i + INSERT_CHUNK));
+      }
+      for (let i = 0; i < commentValues.length; i += INSERT_CHUNK) {
+        await tx.insert(plannerComments).values(commentValues.slice(i, i + INSERT_CHUNK));
+      }
+      await tx.insert(auditLog).values({
+        orgId,
+        actorUserId: ctx.userId,
+        action: "planner.import",
+        target: `planner:${area}`,
+        payload: { projectId, area, defaultKind, added: items.length, skipped: sheet.skipped.length, notes: notes.length },
+      });
+    });
+    return { added: items.length, skipped: sheet.skipped, notes };
   });
 
   /** Edit any item of the organisation, whoever reported it (spec "Editing another member's item"). */
