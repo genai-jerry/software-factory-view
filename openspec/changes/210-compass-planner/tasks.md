@@ -147,6 +147,7 @@ planner* (the read-only view), *Closed items are filtered out by default*,
 
 **Repo:** software-factory-view. **Depends on:** Task 3 and Task 4.
 **Sub-issue:** #218.
+**Status:** [x] implemented on branch `factory/218-planner-writing`.
 
 Give the Planner page its writing controls, shown to members, admins and
 owners and hidden from viewers:

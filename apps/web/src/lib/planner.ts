@@ -55,3 +55,25 @@ export function formatReportedOn(isoDate: string): string {
   if (!m || !month) return isoDate;
   return `${Number(m[3])} ${month} ${m[1]}`;
 }
+
+/** Kinds and priorities in the order the add and edit forms offer them. */
+export const PLANNER_KINDS: ReadonlyArray<{ code: PlannerKind; label: string }> = (["idea", "bug", "query"] as const).map((code) => ({
+  code,
+  label: PLANNER_KIND_LABEL[code],
+}));
+
+export const PLANNER_PRIORITIES: ReadonlyArray<{ code: PlannerPriority; label: string }> = (["urgent", "high", "medium", "low"] as const).map(
+  (code) => ({ code, label: PLANNER_PRIORITY_LABEL[code] }),
+);
+
+/**
+ * Who may add, edit, comment and change status (design D3): members, admins
+ * and owners. Viewers read. The server checks the same rule; this only decides
+ * which controls the page draws. Delete is `isOrgAdminRole` (lib/labels.ts).
+ */
+export function canWritePlanner(role: string | null | undefined): boolean {
+  return role === "owner" || role === "admin" || role === "member";
+}
+
+/** The message the add and edit forms show for an empty title, before calling the API. */
+export const TITLE_REQUIRED_MESSAGE = "The title is required.";
