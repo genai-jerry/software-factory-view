@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mcpPayloadFor } from "../mcp-servers.js";
 import { sourcesBlock } from "@console/insight";
-import { issues, projects, repos, shapeAttachments, shapeConversations, shapeMessages } from "@console/db";
+import { issues, movePlannerStatus, plannerComments, plannerItems, projects, repos, shapeAttachments, shapeConversations, shapeMessages, users } from "@console/db";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, notInArray } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Db } from "@console/db";
-import { requireAuth, type AppDeps, type RequestCtx } from "../context.js";
+import { canWrite, orgRole, requireAuth, type AppDeps, type RequestCtx } from "../context.js";
+import { isUuid, plannerGrounding } from "./planner.js";
 import { ASK_GONE, askOrchestrator, fetchAsk, isAskState, submitAsk, type AskAnswer, type AskBody, type OrchestratorProxyError } from "../orchestrator-dispatch.js";
 import { renderMarkdown } from "../render.js";
 import { requirementBody } from "../openspec-draft.js";
@@ -375,14 +376,22 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
    * Shape adds.
    */
   async function grounding(conv: Conversation, epic: EpicRef | null, messages: Message[], header: string): Promise<string> {
+    // A conversation started from a planner item reads the item live (epic 210, D6).
+    const item = conv.plannerItemId ? await plannerGrounding(db, conv.orgId, conv.plannerItemId) : "";
     let docs = "";
     if (epic) {
       const sources = (await artifactSources(deps, epic.id)).map((s) => ({ ...s, content: s.content.slice(0, MAX_DOC_CHARS) }));
       if (sources.length > 0) docs = `The epic's documents:\n\n${sourcesBlock(sources)}`;
     }
-    const budget = Math.max(8_000, MAX_TOTAL_CONTEXT - header.length - docs.length - 200);
+    const budget = Math.max(8_000, MAX_TOTAL_CONTEXT - header.length - item.length - docs.length - 200);
     const turns = messages.length ? `Earlier in this conversation:\n\n${transcript(messages, budget)}` : "(the conversation starts here)";
-    return [header, docs, turns].filter(Boolean).join("\n\n");
+    return [header, item, docs, turns].filter(Boolean).join("\n\n");
+  }
+
+  /** What a resumed session is sent: the header, plus the planner item read live when the conversation started from one. */
+  async function resumedContext(conv: Conversation, header: string): Promise<string> {
+    const item = conv.plannerItemId ? await plannerGrounding(db, conv.orgId, conv.plannerItemId) : "";
+    return [header, item].filter(Boolean).join("\n\n");
   }
 
   function branchOf(epic: EpicRef | null): string | null {
@@ -410,6 +419,19 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
   async function projectDto(conv: Owned) {
     if (!conv.projectId) return null;
     return { id: conv.projectId, name: conv.projectName ?? "", repos: await projectRepos(conv.projectId) };
+  }
+
+  /** The item a conversation started from, for the link back; null once the item is deleted. */
+  async function plannerItemRef(ctx: RequestCtx, itemId: string | null): Promise<{ id: string; title: string } | null> {
+    if (!itemId) return null;
+    const row = (
+      await db
+        .select({ id: plannerItems.id, title: plannerItems.title })
+        .from(plannerItems)
+        .where(and(eq(plannerItems.id, itemId), inArray(plannerItems.orgId, ctx.orgIds)))
+        .limit(1)
+    )[0];
+    return row ?? null;
   }
 
   async function messagesOf(conversationId: string): Promise<Message[]> {
@@ -455,15 +477,46 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         updatedAt: conv.updatedAt,
         hasSpec: Boolean(conv.spec),
         issueUrl: conv.issueUrl,
+        plannerItemId: conv.plannerItemId,
         epic: conv.epicIssueId && epicNumber !== null ? { id: conv.epicIssueId, number: epicNumber, title: epicTitle ?? "", state: epicState } : null,
       })),
     };
   });
 
-  app.post<{ Body: { repoId?: string; projectId?: string; epicId?: string; title?: string; newProduct?: boolean; orgId?: string; kind?: string } }>("/api/shape", async (req, reply) => {
+  /** Who holds an item's link, for the refusal that names them (spec "Starting a second conversation"). */
+  async function linkHolder(conversationId: string | null, userId: string | null) {
+    const conv = conversationId
+      ? (await db.select({ title: shapeConversations.title }).from(shapeConversations).where(eq(shapeConversations.id, conversationId)).limit(1))[0]
+      : undefined;
+    const who = userId ? (await db.select({ name: users.name, login: users.login }).from(users).where(eq(users.id, userId)).limit(1))[0] : undefined;
+    const linkedBy = who?.name || who?.login || "someone";
+    return { error: `${linkedBy} already started a conversation on this item`, linkedBy, conversationTitle: conv?.title ?? "" };
+  }
+
+  app.post<{
+    Body: { repoId?: string; projectId?: string; epicId?: string; title?: string; newProduct?: boolean; orgId?: string; kind?: string; plannerItemId?: string; replace?: boolean };
+  }>("/api/shape", async (req, reply) => {
     const ctx = await requireAuth(deps, req, reply);
     if (!ctx) return;
-    const kind: Kind = req.body?.kind === "investigate" ? "investigate" : "shape";
+    // Started from a planner item (epic 210, design Task 6): the item decides
+    // the lane, names the conversation, and holds one link at a time.
+    let item: typeof plannerItems.$inferSelect | null = null;
+    if (req.body?.plannerItemId !== undefined) {
+      const itemId = req.body.plannerItemId;
+      item = isUuid(itemId)
+        ? ((await db.select().from(plannerItems).where(and(eq(plannerItems.id, itemId), inArray(plannerItems.orgId, ctx.orgIds))).limit(1))[0] ?? null)
+        : null;
+      if (!item) return reply.code(404).send({ error: "item not found" });
+      if (!canWrite(await orgRole(deps, ctx, item.orgId))) return reply.code(403).send({ error: "viewers can read the planner but not change it" });
+      if (req.body.newProduct || req.body.epicId) {
+        return reply.code(400).send({ error: "a conversation from a planner item opens in a repository or project: pick one" });
+      }
+      if (item.conversationId && req.body.replace !== true) {
+        return reply.code(409).send(await linkHolder(item.conversationId, item.conversationUserId));
+      }
+    }
+    // An item's kind wins over the body's: a bug is investigated, an idea or a query is shaped.
+    const kind: Kind = item ? (item.kind === "bug" ? "investigate" : "shape") : req.body?.kind === "investigate" ? "investigate" : "shape";
     if (kind === "investigate" && (req.body?.newProduct || req.body?.epicId)) {
       return reply.code(400).send({ error: "an investigation is about a running product: pick its project or repository" });
     }
@@ -507,13 +560,41 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     }
     const repo = (await db.select().from(repos).where(and(eq(repos.id, repoId), inArray(repos.orgId, ctx.orgIds))).limit(1))[0];
     if (!repo) return reply.code(404).send({ error: "repository not found" });
-    const title = req.body?.title?.trim() || (epic ? `About: ${epic.title}` : kind === "investigate" ? "New investigation" : "New idea");
+    if (item && repo.orgId !== item.orgId) return reply.code(400).send({ error: "pick a repository of the item's organisation" });
+    const title = item?.title || req.body?.title?.trim() || (epic ? `About: ${epic.title}` : kind === "investigate" ? "New investigation" : "New idea");
     const row = (
       await db
         .insert(shapeConversations)
-        .values({ orgId: repo.orgId, userId: ctx.userId, repoId: repo.id, scope, kind, title, epicIssueId: epic?.id ?? null })
+        .values({ orgId: repo.orgId, userId: ctx.userId, repoId: repo.id, scope, kind, title, epicIssueId: epic?.id ?? null, plannerItemId: item?.id ?? null })
         .returning()
     )[0]!;
+    if (item) {
+      // Take the link only if nobody took it since it was read (design D7):
+      // two people pressing at once cannot both win silently.
+      const took = await db
+        .update(plannerItems)
+        .set({ conversationId: row.id, conversationUserId: ctx.userId, updatedAt: new Date() })
+        .where(and(eq(plannerItems.id, item.id), item.conversationId ? eq(plannerItems.conversationId, item.conversationId) : isNull(plannerItems.conversationId)))
+        .returning({ id: plannerItems.id });
+      if (took.length === 0) {
+        await db.delete(shapeConversations).where(eq(shapeConversations.id, row.id));
+        const now = (await db.select().from(plannerItems).where(eq(plannerItems.id, item.id)).limit(1))[0];
+        if (!now) return reply.code(404).send({ error: "item not found" });
+        return reply.code(409).send(await linkHolder(now.conversationId, now.conversationUserId));
+      }
+      const me = (await db.select({ name: users.name, login: users.login }).from(users).where(eq(users.id, ctx.userId)).limit(1))[0];
+      const name = me?.name || me?.login || ctx.login;
+      await db.insert(plannerComments).values({
+        orgId: item.orgId,
+        itemId: item.id,
+        entry: "comment",
+        authorKind: "person",
+        authorUserId: ctx.userId,
+        authorName: name,
+        body: kind === "investigate" ? "Started an investigation" : "Started a Shape conversation",
+      });
+      await movePlannerStatus(db, item, "shaping", { kind: "person", userId: ctx.userId, name });
+    }
     return { id: row.id };
   });
 
@@ -557,6 +638,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         issueUrl: conv.issueUrl,
         issueId: conv.issueId,
         epic: epicDto(epic),
+        plannerItem: await plannerItemRef(ctx, conv.plannerItemId),
       },
       messages: messages.map(messageDto),
     };
@@ -642,7 +724,9 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         question: text || "Look at the attached image and say what you see.",
         mcpServers: await mcpPayloadFor(deps, conv.orgId, conv.projectId),
         models: await askModels(deps, conv.orgId, conv.projectId, conv.kind === "investigate" ? "investigate" : "shape"),
-        context: session ? header : await grounding(conv, epic, earlier, header),
+        // A resumed session skips the transcript it already holds, but the
+        // planner item is read on every answer so new comments reach Claude (D6).
+        context: session ? await resumedContext(conv, header) : await grounding(conv, epic, earlier, header),
         instructions: investigating ? INVESTIGATE_INSTRUCTIONS : SHAPE_INSTRUCTIONS,
         claudeCodeOauthToken: claudeToken,
         // Reading a product's repos and logs takes more steps than shaping an idea.
