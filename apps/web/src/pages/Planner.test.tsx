@@ -1,15 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PlannerItem, PlannerList } from "../types.js";
+import type { PlannerComment, PlannerItem, PlannerList } from "../types.js";
 
 vi.mock("../api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api.js")>()),
-  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn() },
+  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), del: vi.fn() },
 }));
-const { api } = await import("../api.js");
+const { api, ApiError } = await import("../api.js");
 const { PlannerPage } = await import("./Planner.js");
 const { formatReportedOn } = await import("../lib/planner.js");
 
@@ -17,8 +17,11 @@ const { formatReportedOn } = await import("../lib/planner.js");
  * Planner page (epic #210, task 4). Pinned: the list is grouped by project and
  * then area with each item's title, kind, reported by, reported date, priority
  * and status; closed items are hidden until the status filter asks for them;
- * the sort controls ask the API for the chosen order; and the page carries no
- * write control — a viewer and a member see the same page in this task.
+ * the sort controls ask the API for the chosen order.
+ *
+ * Task 5 adds the writing controls: hidden from a viewer, shown to a member
+ * (without Delete) and to an admin (with Delete). An empty title or an empty
+ * comment never reaches the API; a status change shows its log line.
  */
 
 function item(over: Partial<PlannerItem>): PlannerItem {
@@ -68,10 +71,14 @@ let role = "member";
 beforeEach(() => {
   role = "member";
   vi.mocked(api.get).mockReset();
+  vi.mocked(api.post).mockReset();
+  vi.mocked(api.patch).mockReset();
+  vi.mocked(api.del).mockReset();
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     const url = new URL(path, "http://x");
     if (url.pathname === "/api/planner") return listFor(url.searchParams.get("status") ?? "open", role);
     if (url.pathname === "/api/planner/i1") return { item: open, comments: [], role };
+    if (url.pathname === "/api/work/targets") return { targets: [{ id: "r1", fullName: "acme/beacon-api", projectId: "p1", projectName: "Beacon", factoryEnabled: true }] };
     return {};
   });
 });
@@ -129,23 +136,134 @@ describe("Planner page", () => {
     expect(screen.getByRole("tab", { name: "Reported date" })).toHaveAttribute("aria-selected", "true");
   });
 
-  it.each(["member", "viewer"])("shows a %s no write controls", async (r) => {
-    role = r;
-    renderAt("/planner");
-    await screen.findByText("Not Interested prospect being called");
-    for (const name of [/add/i, /edit/i, /delete/i, /comment/i]) {
-      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
-    }
-    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-  });
-
-  it("opens an item over the list, read-only", async () => {
+  it("shows a viewer no write controls, on the list or the item", async () => {
+    role = "viewer";
     renderAt("/planner/i1");
     const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
     expect(await within(sheet).findByText("Uability")).toBeInTheDocument();
     expect(within(sheet).getByText("Beacon")).toBeInTheDocument();
     expect(within(sheet).getByText("No comments yet.")).toBeInTheDocument();
     expect(within(sheet).getAllByRole("button").map((b) => b.textContent)).toEqual(["Close"]);
+    expect(screen.queryByRole("button", { name: "Add item" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Item status")).not.toBeInTheDocument();
+  });
+
+  it("gives a member add, edit, comment and status, but no Delete", async () => {
+    renderAt("/planner/i1");
+    const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
+    expect(await within(sheet).findByRole("button", { name: "Edit" })).toBeInTheDocument();
+    expect(within(sheet).getByLabelText("Item status")).toHaveValue("new");
+    expect(within(sheet).getByLabelText("Comment")).toBeInTheDocument();
+    expect(within(sheet).queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add item" })).toBeInTheDocument();
+  });
+
+  it("adds a bug, and says the title is required without calling the API", async () => {
+    vi.mocked(api.post).mockResolvedValue({ item: open });
+    renderAt("/planner");
+    await screen.findByText("Not Interested prospect being called");
+    await userEvent.click(screen.getByRole("button", { name: "Add item" }));
+    const sheet = await screen.findByRole("dialog", { name: "Add item" });
+
+    await userEvent.click(within(sheet).getByRole("button", { name: "Add item" }));
+    expect(within(sheet).getByRole("alert")).toHaveTextContent("The title is required.");
+    expect(api.post).not.toHaveBeenCalled();
+
+    await userEvent.type(within(sheet).getByLabelText("Title"), "  Call back time is ignored ");
+    await userEvent.selectOptions(within(sheet).getByLabelText("Kind"), "bug");
+    await userEvent.selectOptions(within(sheet).getByLabelText("Priority"), "high");
+    await userEvent.type(within(sheet).getByLabelText("Area"), "Main");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Add item" }));
+    expect(api.post).toHaveBeenCalledWith("/api/planner", {
+      title: "Call back time is ignored",
+      kind: "bug",
+      priority: "high",
+      area: "Main",
+      orgId: "o1",
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add item" })).not.toBeInTheDocument());
+  });
+
+  it("shows the API's message when it refuses an add", async () => {
+    vi.mocked(api.post).mockRejectedValue(new ApiError(400, "the title is required"));
+    renderAt("/planner");
+    await screen.findByText("Not Interested prospect being called");
+    await userEvent.click(screen.getByRole("button", { name: "Add item" }));
+    const sheet = await screen.findByRole("dialog", { name: "Add item" });
+    await userEvent.type(within(sheet).getByLabelText("Title"), "x");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Add item" }));
+    expect(await within(sheet).findByRole("alert")).toHaveTextContent("The title is required.");
+  });
+
+  it("edits an item another member reported", async () => {
+    vi.mocked(api.patch).mockResolvedValue({ item: open });
+    renderAt("/planner/i1");
+    const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
+    await userEvent.click(await within(sheet).findByRole("button", { name: "Edit" }));
+    const title = within(sheet).getByLabelText("Title");
+    await userEvent.clear(title);
+    await userEvent.type(title, "Not Interested lead called again");
+    await userEvent.selectOptions(within(sheet).getByLabelText("Priority"), "urgent");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Save" }));
+    expect(api.patch).toHaveBeenCalledWith("/api/planner/i1", {
+      title: "Not Interested lead called again",
+      kind: "bug",
+      priority: "urgent",
+      area: "Main",
+      projectId: "p1",
+    });
+  });
+
+  it("cannot send an empty comment, and sends a written one", async () => {
+    vi.mocked(api.post).mockResolvedValue({ comment: {} });
+    renderAt("/planner/i1");
+    const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
+    const send = await within(sheet).findByRole("button", { name: "Add comment" });
+    expect(send).toBeDisabled();
+    await userEvent.type(within(sheet).getByLabelText("Comment"), "   ");
+    expect(send).toBeDisabled();
+    await userEvent.type(within(sheet).getByLabelText("Comment"), "Seen again on 18 Nov");
+    expect(send).toBeEnabled();
+    await userEvent.click(send);
+    expect(api.post).toHaveBeenCalledWith("/api/planner/i1/comments", { body: "Seen again on 18 Nov" });
+  });
+
+  it("closes an item by hand and shows the status line in the log", async () => {
+    let comments: PlannerComment[] = [];
+    let current = open;
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname === "/api/planner") return listFor("open", role);
+      if (url.pathname === "/api/planner/i1") return { item: current, comments, role };
+      return {};
+    });
+    vi.mocked(api.post).mockImplementation(async () => {
+      current = { ...open, status: "closed" };
+      comments = [
+        { id: "c1", entry: "status", authorKind: "person", author: "Asha", body: "Status: New → Closed", fromStatus: "new", toStatus: "closed", createdAt: "2026-11-20T09:00:00Z" },
+      ];
+      return { item: current };
+    });
+    renderAt("/planner/i1");
+    const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
+    await userEvent.selectOptions(await within(sheet).findByLabelText("Item status"), "closed");
+    expect(api.post).toHaveBeenCalledWith("/api/planner/i1/status", { status: "closed" });
+    expect(await within(sheet).findByText("Status: New → Closed")).toBeInTheDocument();
+    expect(within(sheet).getByText(/Asha · 20 Nov 2026/)).toBeInTheDocument();
+    expect(within(sheet).getByLabelText("Item status")).toHaveValue("closed");
+  });
+
+  it("lets an admin delete an item after confirming", async () => {
+    role = "admin";
+    vi.mocked(api.del).mockResolvedValue({ ok: true });
+    renderAt("/planner/i1");
+    const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
+    await userEvent.click(await within(sheet).findByRole("button", { name: "Delete item" }));
+    expect(api.del).not.toHaveBeenCalled();
+    await userEvent.click(within(sheet).getByRole("button", { name: "Yes, delete" }));
+    expect(api.del).toHaveBeenCalledWith("/api/planner/i1");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
   it("says how to find closed items when nothing is open", async () => {
