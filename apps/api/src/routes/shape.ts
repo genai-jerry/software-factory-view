@@ -388,6 +388,12 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     return [header, item, docs, turns].filter(Boolean).join("\n\n");
   }
 
+  /** What a resumed session is sent: the header, plus the planner item read live when the conversation started from one. */
+  async function resumedContext(conv: Conversation, header: string): Promise<string> {
+    const item = conv.plannerItemId ? await plannerGrounding(db, conv.orgId, conv.plannerItemId) : "";
+    return [header, item].filter(Boolean).join("\n\n");
+  }
+
   function branchOf(epic: EpicRef | null): string | null {
     return epic ? `factory/epic-${epic.number}` : null;
   }
@@ -718,7 +724,9 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         question: text || "Look at the attached image and say what you see.",
         mcpServers: await mcpPayloadFor(deps, conv.orgId, conv.projectId),
         models: await askModels(deps, conv.orgId, conv.projectId, conv.kind === "investigate" ? "investigate" : "shape"),
-        context: session ? header : await grounding(conv, epic, earlier, header),
+        // A resumed session skips the transcript it already holds, but the
+        // planner item is read on every answer so new comments reach Claude (D6).
+        context: session ? await resumedContext(conv, header) : await grounding(conv, epic, earlier, header),
         instructions: investigating ? INVESTIGATE_INSTRUCTIONS : SHAPE_INSTRUCTIONS,
         claudeCodeOauthToken: claudeToken,
         // Reading a product's repos and logs takes more steps than shaping an idea.
