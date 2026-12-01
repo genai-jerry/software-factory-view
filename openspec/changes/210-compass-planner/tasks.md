@@ -123,6 +123,7 @@ hand*, *Manual override*, *Status changes are logged* (the by-hand part),
 
 **Repo:** software-factory-view. **Depends on:** Task 2.
 **Sub-issue:** #215.
+**Status:** [x] implemented on branch `factory/215-planner-page`.
 
 Add the Planner page to the web app and put a Planner link in the main
 navigation beside Shape and Investigate, on the desktop nav and the phone

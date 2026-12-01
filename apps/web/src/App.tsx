@@ -24,6 +24,7 @@ import { OnboardingPage } from "./pages/Onboarding.js";
 import { SettingsPage } from "./pages/Settings.js";
 import { OrchestratorRunPage } from "./pages/OrchestratorRun.js";
 import { ShapePage } from "./pages/Shape.js";
+import { PlannerPage } from "./pages/Planner.js";
 
 function isOrchestratorRunPath(pathname: string): boolean {
   return /^\/runs\/[^/]+$/.test(pathname);
@@ -144,6 +145,8 @@ export function App() {
         <Route path="/shape/:id" element={<ShapePage />} />
         <Route path="/investigate" element={<ShapePage kind="investigate" />} />
         <Route path="/investigate/:id" element={<ShapePage kind="investigate" />} />
+        <Route path="/planner" element={<PlannerPage />} />
+        <Route path="/planner/:id" element={<PlannerPage />} />
         <Route
           path="/settings"
           element={canReachSettings(user!, setup.data) ? <SettingsPage me={user!} /> : <Navigate to="/" replace />}
