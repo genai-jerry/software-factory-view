@@ -66,6 +66,7 @@ beforeAll(async () => {
   const ben = await mk(3, "ben", null);
   const vic = await mk(4, "vic", "Vic Viewer");
   const gus = await mk(5, "gus", "Gus Globex");
+  const ada = await mk(6, "ada", "Ada Admin");
   const acme = (await d.insert(orgs).values({ name: "acme" }).returning())[0]!;
   const globex = (await d.insert(orgs).values({ name: "globex" }).returning())[0]!;
   id.acme = acme.id;
@@ -78,6 +79,7 @@ beforeAll(async () => {
     { orgId: acme.id, userId: ben.id, role: "member" },
     { orgId: acme.id, userId: vic.id, role: "viewer" },
     { orgId: globex.id, userId: gus.id, role: "member" },
+    { orgId: acme.id, userId: ada.id, role: "admin" },
   ]);
   const exp = new Date(Date.now() + 3600_000);
   await d.insert(sessions).values([
@@ -86,6 +88,7 @@ beforeAll(async () => {
     { id: "s-ben", userId: ben.id, expiresAt: exp },
     { id: "s-vic", userId: vic.id, expiresAt: exp },
     { id: "s-gus", userId: gus.id, expiresAt: exp },
+    { id: "s-ada", userId: ada.id, expiresAt: exp },
   ]);
   const beacon = (await d.insert(projects).values({ orgId: acme.id, name: "Beacon" }).returning())[0]!;
   const atlas = (await d.insert(projects).values({ orgId: acme.id, name: "Atlas" }).returning())[0]!;
@@ -399,6 +402,19 @@ describe("status by hand", () => {
     expect(titles((list.json() as { groups: Group[] }).groups)).not.toContain("Close me by hand");
   });
 
+  it("closes an item in Needs confirmation by hand (QA: the spec's exact starting status)", async () => {
+    const itemId = await addItem("Confirm then close");
+    const toConfirm = await app.inject({ method: "POST", url: `/api/planner/${itemId}/status`, headers: headers("s-anna"), payload: { status: "needs_confirmation" } });
+    expect(toConfirm.statusCode).toBe(200);
+    const res = await app.inject({ method: "POST", url: `/api/planner/${itemId}/status`, headers: headers("s-anna"), payload: { status: "closed" } });
+    expect(res.statusCode).toBe(200);
+    expect((res.json() as { item: Item }).item.status).toBe("closed");
+    const log = (await readItem(itemId)).comments;
+    expect(log.at(-1)).toMatchObject({ entry: "status", author: "Anna Member", fromStatus: "needs_confirmation", toStatus: "closed" });
+    const list = await app.inject({ method: "GET", url: "/api/planner", headers: headers("s-ben") });
+    expect(titles((list.json() as { groups: Group[] }).groups)).not.toContain("Confirm then close");
+  });
+
   it("lets a person set any of the five statuses, logging each change once", async () => {
     const itemId = await addItem("Override me");
     for (const s of ["in_progress", "needs_confirmation", "shaping", "new"]) {
@@ -469,6 +485,21 @@ describe("deleting an item", () => {
 
     const again = await app.inject({ method: "GET", url: `/api/planner/${itemId}`, headers: headers("s-owner") });
     expect(again.statusCode).toBe(404);
+  });
+
+  it("lets an admin (not only the owner) delete an item, which then leaves everyone's list (QA)", async () => {
+    const itemId = await addItem("Admin deletes me");
+    await app.inject({ method: "POST", url: `/api/planner/${itemId}/comments`, headers: headers("s-ben"), payload: { body: "note" } });
+    const res = await app.inject({ method: "DELETE", url: `/api/planner/${itemId}`, headers: delHeaders("s-ada") });
+    expect(res.statusCode).toBe(200);
+    expect(await deps.dbh.db.select().from(plannerComments).where(eq(plannerComments.itemId, itemId))).toEqual([]);
+    for (const s of ["s-anna", "s-ben", "s-vic"]) {
+      const list = await app.inject({ method: "GET", url: "/api/planner?status=all", headers: headers(s) });
+      expect(list.statusCode).toBe(200);
+      expect(titles((list.json() as { groups: Group[] }).groups)).not.toContain("Admin deletes me");
+      const one = await app.inject({ method: "GET", url: `/api/planner/${itemId}`, headers: headers(s) });
+      expect(one.statusCode).toBe(404);
+    }
   });
 
   it("answers 404 for another organisation's item", async () => {
