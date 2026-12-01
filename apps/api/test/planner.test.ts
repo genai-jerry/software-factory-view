@@ -290,7 +290,13 @@ describe("editing an item", () => {
       reportedBy: "Anna Member",
       status: "new",
     });
-    const cleared = await app.inject({ method: "PATCH", url: `/api/planner/${itemId}`, headers: headers("s-owner"), payload: { projectId: null, area: null } });
+    // "Shown to everyone": the reporter and a viewer see the edit in their own list.
+    for (const sess of ["s-anna", "s-vic"]) {
+      const list = await app.inject({ method: "GET", url: "/api/planner", headers: headers(sess) });
+      const seen = (list.json() as { groups: Group[] }).groups.flatMap((g) => g.areas.flatMap((a) => a.items)).find((i) => i.id === itemId);
+      expect(seen).toMatchObject({ title: "Ben's better wording", priority: "urgent", projectName: "Atlas", area: "Queries", reportedBy: "Anna Member" });
+    }
+    const cleared =await app.inject({ method: "PATCH", url: `/api/planner/${itemId}`, headers: headers("s-owner"), payload: { projectId: null, area: null } });
     expect((cleared.json() as { item: Item }).item).toMatchObject({ projectId: null, area: "" });
   });
 
