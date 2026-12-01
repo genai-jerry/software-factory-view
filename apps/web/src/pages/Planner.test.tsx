@@ -154,6 +154,9 @@ describe("Planner page", () => {
     const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
     expect(await within(sheet).findByRole("button", { name: "Edit" })).toBeInTheDocument();
     expect(within(sheet).getByLabelText("Item status")).toHaveValue("new");
+    // QA (task 5): spec "Manual override" — any of the five statuses can be set by hand.
+    const statuses = within(within(sheet).getByLabelText("Item status")).getAllByRole("option").map((o) => (o as HTMLOptionElement).value);
+    expect(statuses.sort()).toEqual(["closed", "in_progress", "needs_confirmation", "new", "shaping"]);
     expect(within(sheet).getByLabelText("Comment")).toBeInTheDocument();
     expect(within(sheet).queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add item" })).toBeInTheDocument();
@@ -264,6 +267,56 @@ describe("Planner page", () => {
     await userEvent.click(within(sheet).getByRole("button", { name: "Yes, delete" }));
     expect(api.del).toHaveBeenCalledWith("/api/planner/i1");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  // QA (task 5): spec "Adding a comment" — the comment appears under the item
+  // with the member's name and the date once it is sent.
+  it("shows a sent comment in the log with its author and date", async () => {
+    let comments: PlannerComment[] = [];
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname === "/api/planner") return listFor("open", role);
+      if (url.pathname === "/api/planner/i1") return { item: open, comments, role };
+      return {};
+    });
+    vi.mocked(api.post).mockImplementation(async (_path: string, body: unknown) => {
+      const c: PlannerComment = { id: "c9", entry: "comment", authorKind: "person", author: "Ravi", body: (body as { body: string }).body, fromStatus: null, toStatus: null, createdAt: "2026-11-21T08:30:00Z" };
+      comments = [c];
+      return { comment: c };
+    });
+    renderAt("/planner/i1");
+    const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
+    expect(await within(sheet).findByText("No comments yet.")).toBeInTheDocument();
+    await userEvent.type(within(sheet).getByLabelText("Comment"), "Seen again on 21 Nov");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Add comment" }));
+    expect(await within(sheet).findByText("Seen again on 21 Nov")).toBeInTheDocument();
+    expect(within(sheet).getByText(/Ravi · 21 Nov 2026/)).toBeInTheDocument();
+  });
+
+  // QA (task 5): spec "Admin deletes an item" — the item leaves the list.
+  it("drops a deleted item from the list", async () => {
+    role = "admin";
+    let gone = false;
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname === "/api/planner") {
+        const l = listFor("open", role);
+        if (gone) for (const g of l.groups) for (const a of g.areas) a.items = a.items.filter((i) => i.id !== "i1");
+        return l;
+      }
+      if (url.pathname === "/api/planner/i1") return { item: open, comments: [], role };
+      return {};
+    });
+    vi.mocked(api.del).mockImplementation(async () => {
+      gone = true;
+      return { ok: true };
+    });
+    renderAt("/planner/i1");
+    const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
+    await userEvent.click(await within(sheet).findByRole("button", { name: "Delete item" }));
+    await userEvent.click(within(sheet).getByRole("button", { name: "Yes, delete" }));
+    await waitFor(() => expect(screen.queryByText("Not Interested prospect being called")).not.toBeInTheDocument());
+    expect(screen.getByText("Which leads count as booked?")).toBeInTheDocument();
   });
 
   it("says how to find closed items when nothing is open", async () => {
