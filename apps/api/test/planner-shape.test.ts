@@ -7,7 +7,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app.js";
 import type { AppDeps } from "../src/context.js";
 import { plannerGrounding } from "../src/routes/planner.js";
@@ -242,5 +242,93 @@ describe("the item as a conversation's starting context", () => {
     expect(foreign).toBe("");
     const rows = await deps.dbh.db.select().from(plannerItems).where(and(eq(plannerItems.id, id["Globex secret"]!)));
     expect(rows).toHaveLength(1);
+  });
+});
+
+/**
+ * Status follows the linked work, the opening half (Task 7). Scenarios:
+ * Opened as work, Status changes are logged (the automatic In progress move).
+ */
+describe("opening a planner item's conversation as work", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Fakes GitHub's create-issue call and records the bodies it was sent. */
+  function fakeGitHub(number: number): Array<{ title: string; body: string }> {
+    const sent: Array<{ title: string; body: string }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (String(url).endsWith("/repos/acme/beacon-api/issues")) sent.push(JSON.parse(String(init?.body)));
+        return new Response(
+          JSON.stringify({ number, html_url: `https://github.com/acme/beacon-api/issues/${number}`, node_id: `I${number}`, title: "x", state: "open", labels: [] }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+    return sent;
+  }
+
+  async function itemWithConversation(title: string, sess = "s-anna") {
+    const d = deps.dbh.db;
+    const item = (
+      await d
+        .insert(plannerItems)
+        .values({ orgId: id.acme!, projectId: id.beacon!, area: "Main", title, kind: "idea", status: "new", reportedBy: "Internal", reportedOn: "2026-11-20" })
+        .returning()
+    )[0]!;
+    const res = await start(sess, { repoId: id.repo, plannerItemId: item.id });
+    expect(res.statusCode).toBe(200);
+    const convId = (res.json() as { id: string }).id;
+    await d.update(shapeConversations).set({ spec: "Callers want an SMS before the callback." }).where(eq(shapeConversations.id, convId));
+    return { itemId: item.id, convId };
+  }
+
+  it("records the issue, moves the item to In progress, and links the issue back (Opened as work)", async () => {
+    const { itemId, convId } = await itemWithConversation("SMS [before] callback");
+    const sent = fakeGitHub(310);
+    const res = await app.inject({ method: "POST", url: `/api/shape/${convId}/work`, headers: headers("s-anna"), payload: {} });
+    expect(res.statusCode).toBe(200);
+
+    expect(sent).toHaveLength(1);
+    const origin = deps.cfg.PUBLIC_ORIGIN.replace(/\/+$/, "");
+    expect(sent[0]!.body).toContain(`Planner item: [SMS \\[before\\] callback](${origin}/planner/${itemId})`);
+    expect(sent[0]!.body.trim()).not.toBe("Approved");
+
+    const item = await itemRow(itemId);
+    expect(item).toMatchObject({ status: "in_progress", issueRepoId: id.repo, issueNumber: 310, issueUrl: "https://github.com/acme/beacon-api/issues/310", issueClosedSeenAt: null });
+    const moves = (await logOf(itemId)).filter((c) => c.entry === "status");
+    expect(moves.map((m) => [m.fromStatus, m.toStatus, m.authorName])).toEqual([
+      ["new", "shaping", "Anna Member"],
+      ["shaping", "in_progress", "Anna Member"],
+    ]);
+    expect(moves[1]!.body).toBe("Status: Shaping → In progress");
+
+    // Everyone in the organisation sees the issue on the item.
+    const asBen = await app.inject({ method: "GET", url: `/api/planner/${itemId}`, headers: headers("s-ben") });
+    expect((asBen.json() as { item: { issue: unknown } }).item.issue).toMatchObject({ number: 310, url: "https://github.com/acme/beacon-api/issues/310" });
+  });
+
+  it("leaves the item alone when the conversation lost its link to a newer one", async () => {
+    const { itemId, convId: oldConv } = await itemWithConversation("Replaced link");
+    const replaced = await start("s-ben", { repoId: id.repo, plannerItemId: itemId, replace: true });
+    expect(replaced.statusCode).toBe(200);
+    const before = await itemRow(itemId);
+
+    const sent = fakeGitHub(311);
+    const res = await app.inject({ method: "POST", url: `/api/shape/${oldConv}/work`, headers: headers("s-anna"), payload: {} });
+    expect(res.statusCode).toBe(200);
+    expect(sent[0]!.body).not.toContain("Planner item:");
+    expect(await itemRow(itemId)).toMatchObject({ status: before.status, issueNumber: null, issueUrl: null });
+  });
+
+  it("leaves the item alone when GitHub refuses the issue", async () => {
+    const { itemId, convId } = await itemWithConversation("GitHub says no");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ message: "Server Error" }), { status: 500, headers: { "content-type": "application/json" } })),
+    );
+    const res = await app.inject({ method: "POST", url: `/api/shape/${convId}/work`, headers: headers("s-anna"), payload: {} });
+    expect(res.statusCode).toBeGreaterThanOrEqual(500);
+    expect(await itemRow(itemId)).toMatchObject({ status: "shaping", issueNumber: null });
   });
 });

@@ -30,6 +30,7 @@ import {
   type Db,
 } from "@console/db";
 import { and, eq, lte, sql as dsql } from "drizzle-orm";
+import { followPlannerIssue } from "./planner.js";
 
 /**
  * Projection functions. Every write is an idempotent upsert keyed by the
@@ -201,6 +202,9 @@ export async function projectIssue(db: Db, repo: RepoRef, gh: GhIssue): Promise<
   }
 
   if (row.kind === "epic") await ensureEpicThreads(db, repo.orgId, row.id);
+  // A planner item linked to this issue follows its close (epic 210, Task 7).
+  // Reads the stored row, so it acts on what the guard above kept.
+  await followPlannerIssue(db, repo, gh.node_id);
   return { issueId: row.id, stateChanged };
 }
 

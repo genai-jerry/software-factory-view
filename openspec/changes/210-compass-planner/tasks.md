@@ -200,6 +200,7 @@ automatic Shaping move).
 
 **Repo:** software-factory-view. **Depends on:** Task 6.
 **Sub-issue:** #219.
+**Status:** [x] implemented on branch `factory/219-status-follows-work`.
 
 Move the item's status from the work its conversation opened:
 
