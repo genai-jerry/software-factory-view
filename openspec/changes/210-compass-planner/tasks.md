@@ -279,6 +279,7 @@ tries to import*.
 
 **Repo:** software-factory-view. **Depends on:** Task 5 and Task 9.
 **Sub-issue:** #221.
+**Status:** [x] implemented on branch `factory/221-import-screen`.
 
 Give admins and owners an import control on the Planner page, hidden from
 members and viewers:
