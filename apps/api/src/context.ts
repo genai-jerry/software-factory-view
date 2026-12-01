@@ -112,3 +112,32 @@ export async function requireAuth(deps: AppDeps, req: FastifyRequest, reply: Fas
 export function userClient(deps: AppDeps, ctx: RequestCtx): UserClient {
   return new UserClient(deps.cfg.GITHUB_API_URL, ctx.userToken);
 }
+
+/** A person's role in one organisation (`memberships.role`). */
+export type OrgRole = "owner" | "admin" | "member" | "viewer";
+
+/**
+ * The caller's role in `orgId`, or null when they are not a member. Read per
+ * request so a role change takes effect at once (openspec 210-compass-planner,
+ * design D3: the server checks the role; a hidden button is never the only guard).
+ */
+export async function orgRole(deps: AppDeps, ctx: RequestCtx, orgId: string): Promise<OrgRole | null> {
+  if (!ctx.orgIds.includes(orgId)) return null;
+  const rows = await deps.dbh.db
+    .select({ role: memberships.role })
+    .from(memberships)
+    .where(and(eq(memberships.orgId, orgId), eq(memberships.userId, ctx.userId)))
+    .limit(1);
+  const role = rows[0]?.role;
+  return role === "owner" || role === "admin" || role === "member" || role === "viewer" ? role : null;
+}
+
+/** Owners, admins and members change things; viewers only read. */
+export function canWrite(role: OrgRole | null): boolean {
+  return role === "owner" || role === "admin" || role === "member";
+}
+
+/** Owners and admins only. */
+export function isAdmin(role: OrgRole | null): boolean {
+  return role === "owner" || role === "admin";
+}

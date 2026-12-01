@@ -19,6 +19,7 @@ import { registerOrchestratorRoutes } from "./routes/orchestrator.js";
 import { registerOpsRoutes } from "./routes/ops.js";
 import { registerActivityRoutes } from "./routes/activity.js";
 import { registerShapeRoutes } from "./routes/shape.js";
+import { registerPlannerRoutes } from "./routes/planner.js";
 import { registerEstateRoutes } from "./routes/estates.js";
 import { registerSetupRoutes } from "./setup.js";
 import { registerTelegramRoutes } from "./telegram/index.js";
@@ -95,6 +96,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   registerOpsRoutes(app, deps);
   registerActivityRoutes(app, deps);
   registerShapeRoutes(app, deps);
+  registerPlannerRoutes(app, deps);
   registerTelegramRoutes(app, deps);
   registerToolRoutes(app, deps);
   registerModelRoutes(app, deps);
