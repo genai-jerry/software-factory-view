@@ -4,6 +4,7 @@ import * as schema from "./schema.js";
 
 export * from "./schema.js";
 export { runMigrations } from "./migrate.js";
+export * from "./planner.js";
 
 export type Db = PostgresJsDatabase<typeof schema>;
 

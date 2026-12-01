@@ -1,6 +1,7 @@
 {
-  "_comment": "Staging integration policy (FACTORY.md §6a). Off for this repo: the Console is released from `main` (its deploy workflow runs on every merge there), so changes merge straight to `main` and there is no staging promotion to check. The branch guard still flags a commit that lands on `main` without a PR.",
+  "_comment": "Branch policy (FACTORY.md §6a, §6b). No staging: the Console is released from `main` (its deploy workflow runs on every merge there), so `required` stays false. Epic branches are on: each epic's task PRs collect on `factory/epic-<n>`, cut from `main`, and the whole epic reaches `main` in one merge after gate GS, instead of one production deploy per task. The branch guard still flags a commit that lands on `main` without a PR.",
   "staging": "staging",
   "required": false,
-  "auto_create": true
+  "auto_create": true,
+  "epics": true
 }

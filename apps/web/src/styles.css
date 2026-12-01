@@ -1397,6 +1397,7 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
 .nw-mode legend { font-weight: 600; padding: 0 0.3rem; }
 .nw-choice { display: flex; gap: 0.6rem; align-items: flex-start; font-weight: 400 !important; margin: 0 !important; }
 .nw-choice input { margin-top: 0.3rem; width: auto; }
+.pager { display: flex; align-items: center; justify-content: flex-end; gap: 0.6rem; padding-top: 0.6rem; border-top: 1px solid var(--border); flex-wrap: wrap; }
 .act-filter { display: flex; gap: 0.4rem; margin-bottom: 0.8rem; flex-wrap: wrap; }
 .act-line { display: grid; grid-template-columns: 3.5rem minmax(0, 1fr) max-content; gap: 0.7rem; align-items: baseline; padding: 0.55rem 0; border-top: 1px solid var(--border); color: inherit; text-decoration: none; }
 .act-line:first-of-type { border-top: 0; }
@@ -1453,6 +1454,7 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
 .shape-list select { width: 100%; margin: 0.25rem 0 0.5rem; }
 .shape-list > button { width: 100%; margin-bottom: 0.75rem; }
 .shape-convs { list-style: none; margin: 0; padding: 0; }
+.shape-convs .shape-more { padding: 0.5rem 0.5rem 0; }
 .shape-convs li { border-top: 1px solid var(--border); }
 .shape-convs li a { display: block; padding: 0.5rem 0.25rem; color: var(--text); text-decoration: none; border-radius: 6px; }
 .shape-convs li a:hover { background: var(--bg-hover, var(--accent-soft)); text-decoration: none; }
@@ -1524,6 +1526,7 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
 /* Environments: where the Claude sessions run, left to right the way work
    moves: tasks → their epic → staging. One card per build environment. */
 .env-board { overflow: hidden; }
+.env-live-toggle { margin-left: auto; display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; }
 .env-top { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.25rem; margin-bottom: 0.75rem; }
 .env-sessions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; font-size: 0.85rem; }
 .env-slot {
@@ -1595,6 +1598,23 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
 .env-mem b { color: var(--text); font-weight: 600; }
 .env-merged { font-size: 0.76rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }
 .env-merged a { color: var(--text); }
+/* Simulated runs: the run repo's switch, under the staging cards it tests. */
+.sim-runs {
+  display: flex; flex-direction: column; gap: 0.35rem; min-width: 0;
+  padding: 0.5rem 0.65rem; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 8px; font-size: 0.85rem;
+}
+.env-sim-card { display: flex; flex-direction: column; gap: 0.5rem; }
+.sim-mode { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+.sim-mode label { flex: 1 1 6rem; display: flex; align-items: center; gap: 0.35rem; padding: 0.3rem 0.5rem; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.sim-mode label.on { border-color: var(--accent); color: var(--text); font-weight: 600; }
+.sim-mode input { width: auto; margin: 0; }
+.sim-reason { font-size: 0.78rem; color: var(--warn-fg); background: var(--warn-bg); border: 1px solid var(--amber); border-radius: 6px; padding: 0.3rem 0.5rem; overflow-wrap: anywhere; }
+.sim-latest { list-style: none; margin: 0; padding: 0; font-size: 0.8rem; display: flex; flex-direction: column; gap: 0.15rem; }
+.sim-latest-repo { color: var(--text-dim); }
+.sim-latest .sim-state-success a { color: var(--green); }
+.sim-latest .sim-state-failure a, .sim-latest .sim-state-error a { color: var(--red); }
+.sim-actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.sim-error { margin: 0; overflow-wrap: anywhere; }
 .env-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 0.4rem; vertical-align: 1px; background: var(--text-dim); }
 .env-running { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .env-running .env-dot, .env-dot.running { background: var(--accent); }

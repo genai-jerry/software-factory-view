@@ -1,6 +1,8 @@
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
+  date,
   index,
   integer,
   jsonb,
@@ -646,6 +648,12 @@ export const shapeConversations = pgTable(
     /** The requirement is written in the background: idle | pending | done | failed. */
     specStatus: text("spec_status").notNull().default("idle"),
     specError: text("spec_error"),
+    /**
+     * The planner item this conversation was started from (epic 210, D7). Set
+     * once and never changed: replacing the item's link leaves the old
+     * conversation as it is. Cleared only when the item is deleted.
+     */
+    plannerItemId: uuid("planner_item_id").references((): AnyPgColumn => plannerItems.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -705,6 +713,81 @@ export const workAttachments = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("work_attachments_user_created").on(t.userId, t.createdAt), index("work_attachments_repo_issue").on(t.repoId, t.issueUrl)],
+);
+
+/* ------------------------------- console-native: planner ------------------------------- */
+
+/** Stored codes for a planner item (openspec 210-compass-planner, design "Data model"). */
+export type PlannerKind = "idea" | "bug" | "query";
+export type PlannerPriority = "urgent" | "high" | "medium" | "low";
+export type PlannerStatus = "new" | "shaping" | "in_progress" | "needs_confirmation" | "closed";
+
+/**
+ * One row of an organisation's planning list: an idea, a bug or a query the
+ * team keeps before (and while) it becomes factory work. Organisation data,
+ * never a GitHub issue on its own (design D1), so it lives here beside Shape
+ * rather than in a projection. Every row carries its organisation so routes
+ * can scope with a WHERE clause.
+ */
+export const plannerItems = pgTable(
+  "planner_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id").notNull().references(() => orgs.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
+    /** Free text; `''` means no area. */
+    area: text("area").notNull().default(""),
+    title: text("title").notNull(),
+    kind: text("kind").$type<PlannerKind>().notNull(),
+    priority: text("priority").$type<PlannerPriority>().notNull().default("medium"),
+    status: text("status").$type<PlannerStatus>().notNull().default("new"),
+    /** A person's name or login, or the sheet's own text for imported rows. */
+    reportedBy: text("reported_by").notNull(),
+    /** Null for imported rows: the sheet names people Compass may not know. */
+    reportedByUserId: uuid("reported_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    reportedOn: date("reported_on", { mode: "string" }).notNull(),
+    /** The sheet's `I No`, kept as text. */
+    sheetNumber: text("sheet_number"),
+    conversationId: uuid("conversation_id").references((): AnyPgColumn => shapeConversations.id, { onDelete: "set null" }),
+    /** Who started the linked conversation. */
+    conversationUserId: uuid("conversation_user_id").references(() => users.id, { onDelete: "set null" }),
+    issueRepoId: uuid("issue_repo_id").references(() => repos.id, { onDelete: "set null" }),
+    issueNumber: integer("issue_number"),
+    issueUrl: text("issue_url"),
+    /** The close of the linked issue already acted on, so it moves the status once (Task 7). */
+    issueClosedSeenAt: timestamp("issue_closed_seen_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("planner_items_org").on(t.orgId, t.status), index("planner_items_issue").on(t.issueRepoId, t.issueNumber)],
+);
+
+/**
+ * An item's dated log: people's comments, lines kept from the sheet, and every
+ * status change (design D2). One table with an `entry` kind keeps the history
+ * in one place and in date order.
+ */
+export const plannerComments = pgTable(
+  "planner_comments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id").notNull(),
+    itemId: uuid("item_id").notNull().references(() => plannerItems.id, { onDelete: "cascade" }),
+    entry: text("entry").$type<"comment" | "status">().notNull(),
+    authorKind: text("author_kind").$type<"person" | "import" | "work">().notNull(),
+    /** Set when a person wrote it. */
+    authorUserId: uuid("author_user_id").references(() => users.id, { onDelete: "set null" }),
+    /** The person's name or login at the time, `Sheet import`, or `owner/repo#n`. */
+    authorName: text("author_name").notNull(),
+    /** The comment, or for a `status` entry a readable line (`Status: New → Shaping`). */
+    body: text("body").notNull(),
+    fromStatus: text("from_status").$type<PlannerStatus>(),
+    toStatus: text("to_status").$type<PlannerStatus>(),
+    /** Keeps imported lines in order when they share a time. */
+    ordinal: integer("ordinal").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("planner_comments_item").on(t.itemId, t.createdAt, t.ordinal)],
 );
 
 /* ------------------------------ Telegram decisions (console-native) ------------------------------ */
@@ -810,6 +893,18 @@ export const mcpServers = pgTable(
     /** Sealed JSON object of request headers (API keys); never sent to the browser. */
     encryptedHeaders: text("encrypted_headers"),
     headerNames: jsonb("header_names").$type<string[]>().notNull().default([]),
+    /**
+     * "headers": the admin typed the headers (an API key). "oauth": a person
+     * signed in; Compass keeps the grant in `encryptedOauth` and writes the
+     * current access token into `encryptedHeaders` as `Authorization`, renewing
+     * it before `oauthExpiresAt`, so the orchestrator reads it like any key.
+     */
+    authKind: text("auth_kind").$type<"headers" | "oauth">().notNull().default("headers"),
+    /** Sealed OAuthGrant (client, endpoints, refresh token); never sent to the browser or the orchestrator. */
+    encryptedOauth: text("encrypted_oauth"),
+    oauthExpiresAt: timestamp("oauth_expires_at", { withTimezone: true }),
+    /** Compass login of the person whose account the server signs in as. */
+    oauthBy: text("oauth_by"),
     /** Projects this server is for. Empty: every project of the org. Otherwise only conversations and runs in those projects get it. */
     projectIds: jsonb("project_ids").$type<string[]>().notNull().default([]),
     tools: jsonb("tools").$type<McpTool[]>().notNull().default([]),
