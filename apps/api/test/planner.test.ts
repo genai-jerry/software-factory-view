@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { CredentialStore, encryptSecret, loadConfig } from "@console/core";
-import { memberships, orgs, plannerItems, projects, sessions, users } from "@console/db";
-import { eq } from "drizzle-orm";
+import { auditLog, memberships, orgs, plannerComments, plannerItems, projects, sessions, users } from "@console/db";
+import { and, asc, eq } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { readdir, readFile } from "node:fs/promises";
@@ -322,5 +322,153 @@ describe("editing an item", () => {
   it("refuses moving an item to another organisation's project", async () => {
     const res = await app.inject({ method: "PATCH", url: `/api/planner/${id["Atlas idea"]}`, headers: headers("s-owner"), payload: { projectId: id.gproj } });
     expect(res.statusCode).toBe(404);
+  });
+});
+
+/**
+ * CSV import of a sheet tab (Task 9). Scenarios: Admin imports a sheet tab,
+ * Unknown status, Comments cell becomes the log, Unreadable rows are reported,
+ * Missing title column, Existing items are kept, Member tries to import.
+ */
+describe("importing a sheet tab", () => {
+  const SHEET = [
+    "I No,Reported Issue,Reported By,Reported Date,Priority,Status,Comments",
+    '20,Imported: calls marked NotConnected,Internal,16-Nov-2026,High,Closed,"16-Nov: first line\n17-Nov: second line"',
+    "21,Imported: callback time,Uability,18-Nov-2026,Low,InProgress,",
+    "22,Imported: parked thing,Internal,19-Nov-2026,Medium,Parked,",
+    ",,Internal,19-Nov-2026,High,New,",
+    "24,Imported: bad date,Internal,31-Feb-2026,High,New,",
+  ].join("\n");
+
+  const acmeRows = async () =>
+    (await deps.dbh.db.select().from(plannerItems).where(eq(plannerItems.orgId, id.acme!)).orderBy(asc(plannerItems.title))).map((r) => ({
+      id: r.id,
+      title: r.title,
+      status: r.status,
+      priority: r.priority,
+      updatedAt: r.updatedAt.toISOString(),
+    }));
+
+  it("refuses a member's and a viewer's import, and adds nothing", async () => {
+    const before = await acmeRows();
+    for (const sess of ["s-anna", "s-vic"]) {
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/planner/import",
+        headers: headers(sess),
+        payload: { csv: SHEET, projectId: id.beacon, area: "Main", kind: "bug" },
+      });
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toEqual({ error: "only an admin or owner can do this" });
+    }
+    expect(await acmeRows()).toEqual(before);
+  });
+
+  it("names the missing title column and adds nothing", async () => {
+    const before = await acmeRows();
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/planner/import",
+      headers: headers("s-owner"),
+      payload: { csv: "Issue,Reported Date\nA,16-Nov-2026", projectId: id.beacon, area: "Main", kind: "bug" },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ error: 'the file has no "Reported Issue" column' });
+    expect(await acmeRows()).toEqual(before);
+  });
+
+  it("refuses a missing area, a bad kind and another organisation's project", async () => {
+    const send = (payload: Record<string, unknown>) =>
+      app.inject({ method: "POST", url: "/api/planner/import", headers: headers("s-owner"), payload: { csv: SHEET, ...payload } });
+    expect((await send({ projectId: id.beacon, kind: "bug" })).statusCode).toBe(400);
+    expect((await send({ projectId: id.beacon, area: "Main", kind: "task" })).statusCode).toBe(400);
+    expect((await send({ projectId: id.gproj, area: "Main", kind: "bug" })).statusCode).toBe(404);
+  });
+
+  it("adds the readable rows beside the existing items and reports the rest", async () => {
+    const before = await acmeRows();
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/planner/import",
+      headers: headers("s-owner"),
+      payload: { csv: SHEET, projectId: id.beacon, area: "Main", kind: "bug" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      added: 3,
+      skipped: [
+        { row: 5, reason: "no title" },
+        { row: 6, reason: 'unreadable date "31-Feb-2026"' },
+      ],
+      notes: [{ row: 4, note: 'status "Parked" read as New' }],
+    });
+
+    // Existing items are unchanged; the imported rows sit beside them.
+    const after = await acmeRows();
+    const beforeIds = new Set(before.map((r) => r.id));
+    expect(after.filter((r) => beforeIds.has(r.id))).toEqual(before);
+    expect(after.length).toBe(before.length + 3);
+
+    const imported = await deps.dbh.db
+      .select()
+      .from(plannerItems)
+      .where(and(eq(plannerItems.orgId, id.acme!), eq(plannerItems.sheetNumber, "20")));
+    expect(imported).toHaveLength(1);
+    const it0 = imported[0]!;
+    expect([it0.title, it0.projectId, it0.area, it0.kind, it0.priority, it0.status, it0.reportedBy, it0.reportedOn, it0.reportedByUserId]).toEqual([
+      "Imported: calls marked NotConnected",
+      id.beacon,
+      "Main",
+      "bug",
+      "high",
+      "closed",
+      "Internal",
+      "2026-11-16",
+      null,
+    ]);
+    const log = await deps.dbh.db
+      .select()
+      .from(plannerComments)
+      .where(eq(plannerComments.itemId, it0.id))
+      .orderBy(asc(plannerComments.createdAt), asc(plannerComments.ordinal));
+    expect(log.map((c) => [c.entry, c.authorKind, c.authorName, c.body])).toEqual([
+      ["comment", "import", "Sheet import", "16-Nov: first line"],
+      ["comment", "import", "Sheet import", "17-Nov: second line"],
+    ]);
+
+    // InProgress reads as In progress; the list shows the imported items.
+    const list = await app.inject({ method: "GET", url: "/api/planner?status=all", headers: headers("s-anna") });
+    const all = (list.json() as { groups: Group[] }).groups.flatMap((g) => g.areas.flatMap((a) => a.items));
+    expect(all.find((i) => i.title === "Imported: callback time")?.status).toBe("in_progress");
+    expect(all.find((i) => i.title === "Imported: calls marked NotConnected")).toMatchObject({ projectName: "Beacon", area: "Main" });
+
+    const audit = await deps.dbh.db.select().from(auditLog).where(and(eq(auditLog.orgId, id.acme!), eq(auditLog.action, "planner.import")));
+    expect(audit).toHaveLength(1);
+    expect(audit[0]!.payload).toMatchObject({ added: 3 });
+  });
+
+  it("adds the rows again when the same file is imported twice", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/planner/import",
+      headers: headers("s-owner"),
+      payload: { csv: SHEET, projectId: id.beacon, area: "Main", kind: "bug" },
+    });
+    expect(res.statusCode).toBe(200);
+    const twenty = await deps.dbh.db
+      .select()
+      .from(plannerItems)
+      .where(and(eq(plannerItems.orgId, id.acme!), eq(plannerItems.sheetNumber, "20")));
+    expect(twenty).toHaveLength(2);
+  });
+
+  it("needs the CSRF header", async () => {
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/planner/import",
+      headers: { cookie: "console_session=s-owner", "content-type": "application/json" },
+      payload: { csv: SHEET, projectId: id.beacon, area: "Main", kind: "bug" },
+    });
+    expect(res.statusCode).toBe(403);
   });
 });
