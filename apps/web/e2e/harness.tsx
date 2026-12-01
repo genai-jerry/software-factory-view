@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import { useMemo } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { FocusProvider } from "../src/lib/filter.js";
 import { Shell } from "../src/components/Shell.js";
 import { Sheet } from "../src/components/Sheet.js";
@@ -12,6 +12,9 @@ import { FactoryRunStatus } from "../src/components/FactoryRunStatus.js";
 import { HomePage } from "../src/pages/Home.js";
 import { ExpediteToggle, GateTab, TasksTab } from "../src/pages/EpicWorkspace.js";
 import { TestsTab } from "../src/pages/SystemTests.js";
+import { ToolsPage } from "../src/pages/Tools.js";
+import { ModelsPage } from "../src/pages/Models.js";
+import { OrchestratorRunPage } from "../src/pages/OrchestratorRun.js";
 import { EXPEDITE_BADGE, EXPEDITE_TITLE } from "../src/lib/labels.js";
 import type { EpicWorkspace, GatePanelData, Me, SetupStatus } from "../src/types.js";
 import "@fontsource/ibm-plex-sans/400.css";
@@ -587,6 +590,111 @@ function GatePanelScreen({ panel }: { panel: GatePanelData }) {
   );
 }
 
+// ---- Phone fit for the remaining screens (epic 178, task 5) ----
+// The pages fetch; the harness disables fetching and seeds the query cache
+// instead, with the long, unbroken values that used to push a phone page wide.
+
+const LONG_URL = "https://mcp.example.invalid/v1/organisations/acme-engineering-platform/servers/production-logs-and-metrics/endpoint?token_scope=read_only_everything";
+const LONG_MODEL = "claude-opus-5-5-with-an-unusually-long-model-identifier-20261201";
+
+function seedPhoneScreens() {
+  queryClient.setQueryData(["org-tools", "org-1"], {
+    orgId: "org-1",
+    orgName: "acme",
+    canEdit: true,
+    servers: [
+      {
+        id: "srv-1",
+        name: "production_logs_and_metrics_for_every_service_in_the_estate",
+        label: "Production logs and metrics for every service in the estate",
+        url: LONG_URL,
+        transport: "http",
+        headerNames: ["X-Organisation-Access-Token-For-Production-Logs"],
+        authKind: "oauth",
+        oauthBy: "a-person-with-a-very-long-github-login-name",
+        oauthExpiresAt: null,
+        projectIds: [],
+        tools: [
+          { name: "search_logs_across_every_service_and_environment_at_once", description: "Searches every log line.", readOnly: true, allowed: true },
+        ],
+        useShape: true,
+        useAsk: true,
+        useBuild: false,
+        enabled: true,
+        checkedAt: null,
+        checkError: `connect ECONNREFUSED ${LONG_URL}`,
+        updatedBy: "tester",
+      },
+    ],
+  });
+  queryClient.setQueryData(["projects"], { projects: [], unassigned: [] });
+  queryClient.setQueryData(["org-models", "org-1"], {
+    orgId: "org-1",
+    orgName: "acme",
+    canEdit: true,
+    phases: [
+      { id: "build", label: "Build", detail: "Implementer, reviewer and QA.", steps: [{ key: "implementer", label: "Implementer", detail: "Writes the code." }] },
+    ],
+    maxChain: 2,
+    org: { chains: { "phase:build": [LONG_MODEL, "claude-sonnet-5-5"] }, updatedBy: "tester", updatedAt: null },
+    projects: [],
+  });
+  queryClient.setQueryData(["org-models-available", "org-1"], {
+    ok: true,
+    source: "known",
+    models: [{ id: LONG_MODEL, name: "Opus 5.5 (long id)", deprecated: false }],
+    listedAt: "2026-12-01T17:00:00Z",
+  });
+  queryClient.setQueryData(["orchestrator-run", "", "", undefined], {
+    repo: "acme/a-repository-with-a-rather-long-name-for-a-phone",
+    issue: 184,
+    role: "qa",
+    model: LONG_MODEL,
+    started_at: "2026-12-01T17:00:00Z",
+    finished_at: "2026-12-01T17:20:00Z",
+    outcome: "success",
+    events: [
+      { ts: "2026-12-01T17:00:00Z", kind: "phase", message: `preparing the workspace at /data/workspaces/acme/a-repository-with-a-rather-long-name/184/repo from ${LONG_URL}` },
+      { ts: "2026-12-01T17:05:00Z", kind: "phase", message: "running tests" },
+    ],
+  });
+  queryClient.setQueryData(["orchestrator-transcript", ""], {
+    transcript: `$ pnpm test --reporter=verbose --filter=@console/web -- ${"a-very-long-unbroken-argument-".repeat(8)}\nall tests passed`,
+  });
+}
+
+function ToolsScreen() {
+  seedPhoneScreens();
+  return (
+    <Shell me={me} setup={setup}>
+      <ToolsPage me={me} />
+      <OverflowProbe />
+    </Shell>
+  );
+}
+
+function ModelsScreen() {
+  seedPhoneScreens();
+  return (
+    <Shell me={me} setup={setup}>
+      <ModelsPage me={me} />
+      <OverflowProbe />
+    </Shell>
+  );
+}
+
+function RunPageScreen() {
+  seedPhoneScreens();
+  return (
+    <Shell me={me} setup={setup}>
+      <Routes>
+        <Route path="*" element={<OrchestratorRunPage />} />
+      </Routes>
+      <OverflowProbe />
+    </Shell>
+  );
+}
+
 function ApiDownScreen() {
   return (
     <div className="home">
@@ -632,6 +740,12 @@ function Screen() {
       return <GatePanelScreen panel={g3Panel} />;
     case "api-down":
       return <ApiDownScreen />;
+    case "tools":
+      return <ToolsScreen />;
+    case "models":
+      return <ModelsScreen />;
+    case "run-page":
+      return <RunPageScreen />;
     default:
       return <ShellScreen />;
   }
