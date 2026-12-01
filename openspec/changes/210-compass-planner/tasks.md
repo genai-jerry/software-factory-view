@@ -102,6 +102,7 @@ required*, *Editing another member's item*.
 
 **Repo:** software-factory-view. **Depends on:** Task 2.
 **Sub-issue:** #214.
+**Status:** [x] implemented on branch `factory/214-planner-comments-status-delete`.
 
 Add the routes for the comment log, the status change by hand, and delete:
 

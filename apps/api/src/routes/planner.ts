@@ -1,5 +1,7 @@
 import {
   PLANNER_PRIORITIES,
+  auditLog,
+  movePlannerStatus,
   PLANNER_STATUSES,
   isPlannerKind,
   isPlannerPriority,
@@ -15,17 +17,17 @@ import {
   type PlannerPriority,
   type PlannerStatus,
 } from "@console/db";
-import { and, count, eq, inArray, ne, type SQL } from "drizzle-orm";
+import { and, asc, count, eq, inArray, ne, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { FastifyInstance } from "fastify";
-import { canWrite, orgRole, requireAuth, type AppDeps, type OrgRole, type RequestCtx } from "../context.js";
+import { canWrite, isAdmin, orgRole, requireAuth, type AppDeps, type OrgRole, type RequestCtx } from "../context.js";
 
 /**
  * The planner — an organisation's own list of ideas, bugs and queries, kept
  * in Compass before (and while) they become factory work (openspec
  * 210-compass-planner). This module is the list, add and edit half of the
- * API (design "API contract", Task 2); comments, status by hand, delete and
- * the import arrive in later tasks.
+ * API (design "API contract", Task 2) and its comments, status by hand and
+ * delete (Task 3); the import arrives in a later task.
  *
  * Every query is scoped to the caller's organisations with a WHERE clause.
  * An item of another organisation answers 404, never 403, so its existence is
@@ -35,6 +37,9 @@ import { canWrite, orgRole, requireAuth, type AppDeps, type OrgRole, type Reques
 const VIEWER_REFUSED = "viewers can read the planner but not change it";
 const NOT_FOUND = "item not found";
 const TITLE_REQUIRED = "the title is required";
+const ADMIN_ONLY = "only an admin or owner can do this";
+const COMMENT_REQUIRED = "write a comment first";
+const MAX_COMMENT = 10_000;
 const MAX_TITLE = 500;
 const MAX_AREA = 200;
 
@@ -65,6 +70,42 @@ export interface PlannerGroup {
   projectId: string | null;
   projectName: string | null;
   areas: Array<{ area: string; items: PlannerItemDto[] }>;
+}
+
+export interface PlannerCommentDto {
+  id: string;
+  entry: "comment" | "status";
+  authorKind: "person" | "import" | "work";
+  author: string;
+  body: string;
+  fromStatus: PlannerStatus | null;
+  toStatus: PlannerStatus | null;
+  createdAt: string;
+}
+
+/** An item's log, oldest first (design Task 3: ordered by `created_at, ordinal`). */
+async function loadComments(deps: AppDeps, ctx: RequestCtx, itemId: string): Promise<PlannerCommentDto[]> {
+  const rows = await deps.dbh.db
+    .select()
+    .from(plannerComments)
+    .where(and(eq(plannerComments.itemId, itemId), inArray(plannerComments.orgId, ctx.orgIds)))
+    .orderBy(asc(plannerComments.createdAt), asc(plannerComments.ordinal));
+  return rows.map((c) => ({
+    id: c.id,
+    entry: c.entry,
+    authorKind: c.authorKind,
+    author: c.authorName,
+    body: c.body,
+    fromStatus: c.fromStatus,
+    toStatus: c.toStatus,
+    createdAt: c.createdAt.toISOString(),
+  }));
+}
+
+/** The signed-in person's display name, as the log and "reported by" record it. */
+async function myName(deps: AppDeps, ctx: RequestCtx): Promise<string> {
+  const me = (await deps.dbh.db.select({ name: users.name, login: users.login }).from(users).where(eq(users.id, ctx.userId)).limit(1))[0];
+  return me?.name || me?.login || ctx.login;
 }
 
 const starter = alias(users, "planner_conversation_starter");
@@ -271,14 +312,15 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
     return { orgs: roles, groups: groupPlannerItems(items, sort) };
   });
 
-  /** One item. Its comment log arrives with the comments task; until then it is empty. */
+  /** One item with its comment log, oldest first. */
   app.get<{ Params: { id: string } }>("/api/planner/:id", async (req, reply) => {
     const ctx = await requireAuth(deps, req, reply);
     if (!ctx) return;
     const item = await loadItem(deps, ctx, req.params.id);
     if (!item) return reply.code(404).send({ error: NOT_FOUND });
     const role = await orgRole(deps, ctx, item.orgId);
-    return { item, comments: [], role };
+    const comments = await loadComments(deps, ctx, item.id);
+    return { item, comments, role };
   });
 
   /** Add: status New, reported by the signed-in person, today's date (spec "Adding a bug"). */
@@ -314,7 +356,6 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
     if (!canWrite(role)) return reply.code(403).send({ error: VIEWER_REFUSED });
     if (projectId && !(await projectInOrg(deps, orgId, projectId))) return reply.code(404).send({ error: "project not found" });
 
-    const me = (await deps.dbh.db.select({ name: users.name, login: users.login }).from(users).where(eq(users.id, ctx.userId)).limit(1))[0];
     const inserted = await deps.dbh.db
       .insert(plannerItems)
       .values({
@@ -325,7 +366,7 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
         kind: body.kind as PlannerKind,
         priority: isPlannerPriority(body.priority) ? body.priority : "medium",
         status: "new",
-        reportedBy: me?.name || me?.login || ctx.login,
+        reportedBy: await myName(deps, ctx),
         reportedByUserId: ctx.userId,
         reportedOn: todayUtc(),
       })
@@ -366,5 +407,92 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
     }
     const item = await loadItem(deps, ctx, existing.id);
     return { item };
+  });
+
+  /** Add a comment to the log (spec "Adding a comment", "Empty comment"). */
+  app.post<{ Params: { id: string }; Body: Record<string, unknown> }>("/api/planner/:id/comments", async (req, reply) => {
+    const ctx = await requireAuth(deps, req, reply);
+    if (!ctx) return;
+    const item = await loadItem(deps, ctx, req.params.id);
+    if (!item) return reply.code(404).send({ error: NOT_FOUND });
+    if (!canWrite(await orgRole(deps, ctx, item.orgId))) return reply.code(403).send({ error: VIEWER_REFUSED });
+
+    const raw = req.body && typeof req.body === "object" ? req.body.body : undefined;
+    const text = typeof raw === "string" ? raw.trim() : "";
+    if (text === "") return reply.code(400).send({ error: COMMENT_REQUIRED });
+    if (text.length > MAX_COMMENT) return reply.code(400).send({ error: `the comment is longer than ${MAX_COMMENT} characters` });
+
+    const inserted = await deps.dbh.db
+      .insert(plannerComments)
+      .values({
+        orgId: item.orgId,
+        itemId: item.id,
+        entry: "comment",
+        authorKind: "person",
+        authorUserId: ctx.userId,
+        authorName: await myName(deps, ctx),
+        body: text,
+      })
+      .returning();
+    const c = inserted[0]!;
+    const comment: PlannerCommentDto = {
+      id: c.id,
+      entry: c.entry,
+      authorKind: c.authorKind,
+      author: c.authorName,
+      body: c.body,
+      fromStatus: c.fromStatus,
+      toStatus: c.toStatus,
+      createdAt: c.createdAt.toISOString(),
+    };
+    return reply.code(201).send({ comment });
+  });
+
+  /**
+   * Status by hand, to any of the five statuses (spec "Closing by hand",
+   * "Manual override"). The shared mover logs the change with the person; the
+   * same status again is a no-op. This is the only route that sets Closed (D8).
+   */
+  app.post<{ Params: { id: string }; Body: Record<string, unknown> }>("/api/planner/:id/status", async (req, reply) => {
+    const ctx = await requireAuth(deps, req, reply);
+    if (!ctx) return;
+    const existing = await loadItem(deps, ctx, req.params.id);
+    if (!existing) return reply.code(404).send({ error: NOT_FOUND });
+    if (!canWrite(await orgRole(deps, ctx, existing.orgId))) return reply.code(403).send({ error: VIEWER_REFUSED });
+
+    const to = req.body && typeof req.body === "object" ? req.body.status : undefined;
+    if (!isPlannerStatus(to)) {
+      return reply.code(400).send({ error: "status must be new, shaping, in_progress, needs_confirmation or closed" });
+    }
+    await movePlannerStatus(deps.dbh.db, existing, to, { kind: "person", userId: ctx.userId, name: await myName(deps, ctx) });
+    const item = await loadItem(deps, ctx, existing.id);
+    return { item };
+  });
+
+  /**
+   * Delete, for admins and owners (spec "Admin deletes an item", "Member tries
+   * to delete"). The comments cascade; a linked conversation keeps its
+   * messages and only loses its pointer, and the issue on GitHub is not
+   * touched. Irreversible, so it is audited as gate.ts and write.ts do.
+   */
+  app.delete<{ Params: { id: string } }>("/api/planner/:id", async (req, reply) => {
+    const ctx = await requireAuth(deps, req, reply);
+    if (!ctx) return;
+    const existing = await loadItem(deps, ctx, req.params.id);
+    if (!existing) return reply.code(404).send({ error: NOT_FOUND });
+    const role = await orgRole(deps, ctx, existing.orgId);
+    if (!isAdmin(role)) return reply.code(403).send({ error: canWrite(role) ? ADMIN_ONLY : VIEWER_REFUSED });
+
+    await deps.dbh.db.transaction(async (tx) => {
+      await tx.delete(plannerItems).where(and(eq(plannerItems.id, existing.id), inArray(plannerItems.orgId, ctx.orgIds)));
+      await tx.insert(auditLog).values({
+        orgId: existing.orgId,
+        actorUserId: ctx.userId,
+        action: "planner.delete",
+        target: existing.id,
+        payload: { title: existing.title, conversationId: existing.conversation?.id ?? null, issueUrl: existing.issue?.url ?? null },
+      });
+    });
+    return { ok: true };
   });
 }

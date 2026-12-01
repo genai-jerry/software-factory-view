@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { CredentialStore, encryptSecret, loadConfig } from "@console/core";
-import { memberships, orgs, plannerItems, projects, sessions, users } from "@console/db";
+import { auditLog, memberships, orgs, plannerComments, plannerItems, projects, sessions, shapeConversations, users } from "@console/db";
 import { eq } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -17,7 +17,9 @@ import type { AppDeps } from "../src/context.js";
  * globex has its own member. Scenarios: A member opens the planner, A viewer
  * opens the planner, Another organisation's items stay hidden, Closed items
  * are filtered out by default, Adding a bug, Title is required, Editing
- * another member's item.
+ * another member's item. Task 3 adds: Adding a comment, Empty comment,
+ * Closing by hand, Manual override, Status changes are logged, Member tries
+ * to delete, Admin deletes an item.
  */
 
 const MASTER_KEY = randomBytes(32).toString("base64");
@@ -25,6 +27,7 @@ let deps: AppDeps;
 let app: Awaited<ReturnType<typeof buildApp>>;
 const headers = (sess: string) => ({ cookie: `console_session=${sess}`, "x-console-csrf": "1", "content-type": "application/json" });
 const id: Record<string, string> = {};
+const uid: Record<string, string> = {};
 
 type Item = { id: string; title: string; status: string; kind: string; priority: string; area: string; projectId: string | null; projectName: string | null; reportedBy: string; reportedOn: string; orgId: string };
 type Group = { projectId: string | null; projectName: string | null; areas: Array<{ area: string; items: Item[] }> };
@@ -66,6 +69,8 @@ beforeAll(async () => {
   const acme = (await d.insert(orgs).values({ name: "acme" }).returning())[0]!;
   const globex = (await d.insert(orgs).values({ name: "globex" }).returning())[0]!;
   id.acme = acme.id;
+  uid.owner = owner.id;
+  uid.anna = anna.id;
   id.globex = globex.id;
   await d.insert(memberships).values([
     { orgId: acme.id, userId: owner.id, role: "owner" },
@@ -321,6 +326,153 @@ describe("editing an item", () => {
 
   it("refuses moving an item to another organisation's project", async () => {
     const res = await app.inject({ method: "PATCH", url: `/api/planner/${id["Atlas idea"]}`, headers: headers("s-owner"), payload: { projectId: id.gproj } });
+    expect(res.statusCode).toBe(404);
+  });
+});
+
+type Comment = { id: string; entry: string; authorKind: string; author: string; body: string; fromStatus: string | null; toStatus: string | null; createdAt: string };
+// A DELETE carries no body, so no JSON content type (as apps/web/src/api.ts sends it).
+const delHeaders = (sess: string) => ({ cookie: `console_session=${sess}`, "x-console-csrf": "1" });
+const readItem = async (itemId: string, sess = "s-anna") =>
+  (await app.inject({ method: "GET", url: `/api/planner/${itemId}`, headers: headers(sess) })).json() as { item: Item; comments: Comment[]; role: string };
+const addItem = async (title: string) => {
+  const res = await app.inject({ method: "POST", url: "/api/planner", headers: headers("s-anna"), payload: { title, kind: "idea", projectId: id.beacon, area: "Main" } });
+  expect(res.statusCode).toBe(201);
+  return (res.json() as { item: Item }).item.id;
+};
+
+describe("the comment log", () => {
+  it("stores a comment with its author and date and lists the log oldest first", async () => {
+    const itemId = await addItem("Comment target");
+    const first = await app.inject({ method: "POST", url: `/api/planner/${itemId}/comments`, headers: headers("s-anna"), payload: { body: "  Seen again on Monday  " } });
+    expect(first.statusCode).toBe(201);
+    const c = (first.json() as { comment: Comment }).comment;
+    expect(c).toMatchObject({ entry: "comment", authorKind: "person", author: "Anna Member", body: "Seen again on Monday" });
+    expect(Number.isNaN(Date.parse(c.createdAt))).toBe(false);
+    await app.inject({ method: "POST", url: `/api/planner/${itemId}/comments`, headers: headers("s-ben"), payload: { body: "Still there" } });
+
+    const read = await readItem(itemId);
+    expect(read.comments.map((x) => [x.author, x.body])).toEqual([
+      ["Anna Member", "Seen again on Monday"],
+      ["ben", "Still there"],
+    ]);
+    expect(read.item.commentCount).toBe(2);
+  });
+
+  it("adds nothing for an empty comment", async () => {
+    const itemId = await addItem("Empty comment target");
+    for (const body of ["", "   \n ", undefined]) {
+      const res = await app.inject({ method: "POST", url: `/api/planner/${itemId}/comments`, headers: headers("s-anna"), payload: body === undefined ? {} : { body } });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ error: "write a comment first" });
+    }
+    expect((await readItem(itemId)).comments).toEqual([]);
+  });
+
+  it("refuses a viewer's comment", async () => {
+    const itemId = await addItem("Viewer comment target");
+    const res = await app.inject({ method: "POST", url: `/api/planner/${itemId}/comments`, headers: headers("s-vic"), payload: { body: "hello" } });
+    expect(res.statusCode).toBe(403);
+    expect((await readItem(itemId)).comments).toEqual([]);
+  });
+
+  it("hides another organisation's item", async () => {
+    const res = await app.inject({ method: "POST", url: `/api/planner/${id["Globex secret"]}/comments`, headers: headers("s-anna"), payload: { body: "peek" } });
+    expect(res.statusCode).toBe(404);
+  });
+});
+
+describe("status by hand", () => {
+  it("closes an item by hand, logs who did it, and drops it from the default list", async () => {
+    const itemId = await addItem("Close me by hand");
+    const res = await app.inject({ method: "POST", url: `/api/planner/${itemId}/status`, headers: headers("s-anna"), payload: { status: "closed" } });
+    expect(res.statusCode).toBe(200);
+    expect((res.json() as { item: Item }).item.status).toBe("closed");
+
+    const log = (await readItem(itemId)).comments;
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({ entry: "status", authorKind: "person", author: "Anna Member", fromStatus: "new", toStatus: "closed", body: "Status: New → Closed" });
+    const row = (await deps.dbh.db.select().from(plannerComments).where(eq(plannerComments.itemId, itemId)))[0]!;
+    expect(row.authorUserId).toBe(uid.anna);
+
+    const list = await app.inject({ method: "GET", url: "/api/planner", headers: headers("s-anna") });
+    expect(titles((list.json() as { groups: Group[] }).groups)).not.toContain("Close me by hand");
+  });
+
+  it("lets a person set any of the five statuses, logging each change once", async () => {
+    const itemId = await addItem("Override me");
+    for (const s of ["in_progress", "needs_confirmation", "shaping", "new"]) {
+      const res = await app.inject({ method: "POST", url: `/api/planner/${itemId}/status`, headers: headers("s-ben"), payload: { status: s } });
+      expect(res.statusCode).toBe(200);
+      expect((res.json() as { item: Item }).item.status).toBe(s);
+    }
+    // The same status again is answered but logs nothing.
+    const same = await app.inject({ method: "POST", url: `/api/planner/${itemId}/status`, headers: headers("s-ben"), payload: { status: "new" } });
+    expect(same.statusCode).toBe(200);
+    const log = (await readItem(itemId)).comments;
+    expect(log.map((c) => c.toStatus)).toEqual(["in_progress", "needs_confirmation", "shaping", "new"]);
+    expect(log.every((c) => c.entry === "status" && c.author === "ben")).toBe(true);
+  });
+
+  it("refuses an unknown status", async () => {
+    const itemId = await addItem("Bad status target");
+    const res = await app.inject({ method: "POST", url: `/api/planner/${itemId}/status`, headers: headers("s-anna"), payload: { status: "done" } });
+    expect(res.statusCode).toBe(400);
+    expect((await readItem(itemId)).item.status).toBe("new");
+  });
+
+  it("refuses a viewer's status change", async () => {
+    const itemId = await addItem("Viewer status target");
+    const res = await app.inject({ method: "POST", url: `/api/planner/${itemId}/status`, headers: headers("s-vic"), payload: { status: "closed" } });
+    expect(res.statusCode).toBe(403);
+    const read = await readItem(itemId);
+    expect(read.item.status).toBe("new");
+    expect(read.comments).toEqual([]);
+  });
+});
+
+describe("deleting an item", () => {
+  it("refuses a member's delete and keeps the item", async () => {
+    const itemId = await addItem("Member cannot delete");
+    const res = await app.inject({ method: "DELETE", url: `/api/planner/${itemId}`, headers: delHeaders("s-anna") });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual({ error: "only an admin or owner can do this" });
+    expect((await readItem(itemId)).item.title).toBe("Member cannot delete");
+  });
+
+  it("refuses a viewer's delete", async () => {
+    const itemId = await addItem("Viewer cannot delete");
+    const res = await app.inject({ method: "DELETE", url: `/api/planner/${itemId}`, headers: delHeaders("s-vic") });
+    expect(res.statusCode).toBe(403);
+    expect((await readItem(itemId)).item.title).toBe("Viewer cannot delete");
+  });
+
+  it("lets an admin delete the item and its comments, leaving a linked conversation in place", async () => {
+    const itemId = await addItem("Delete me");
+    await app.inject({ method: "POST", url: `/api/planner/${itemId}/comments`, headers: headers("s-anna"), payload: { body: "a note" } });
+    const d = deps.dbh.db;
+    const conv = (await d.insert(shapeConversations).values({ orgId: id.acme!, userId: uid.anna!, title: "Linked talk", plannerItemId: itemId }).returning())[0]!;
+    await d.update(plannerItems).set({ conversationId: conv.id, conversationUserId: uid.anna!, issueUrl: "https://github.com/acme/beacon/issues/7", issueNumber: 7 }).where(eq(plannerItems.id, itemId));
+
+    const res = await app.inject({ method: "DELETE", url: `/api/planner/${itemId}`, headers: delHeaders("s-owner") });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+
+    expect(await d.select().from(plannerItems).where(eq(plannerItems.id, itemId))).toEqual([]);
+    expect(await d.select().from(plannerComments).where(eq(plannerComments.itemId, itemId))).toEqual([]);
+    const kept = (await d.select().from(shapeConversations).where(eq(shapeConversations.id, conv.id)))[0]!;
+    expect(kept.title).toBe("Linked talk");
+    expect(kept.plannerItemId).toBeNull();
+    const audit = (await d.select().from(auditLog).where(eq(auditLog.action, "planner.delete"))).find((a) => a.target === itemId)!;
+    expect(audit).toMatchObject({ orgId: id.acme, actorUserId: uid.owner });
+    expect(audit.payload).toMatchObject({ title: "Delete me" });
+
+    const again = await app.inject({ method: "GET", url: `/api/planner/${itemId}`, headers: headers("s-owner") });
+    expect(again.statusCode).toBe(404);
+  });
+
+  it("answers 404 for another organisation's item", async () => {
+    const res = await app.inject({ method: "DELETE", url: `/api/planner/${id["Globex secret"]}`, headers: delHeaders("s-owner") });
     expect(res.statusCode).toBe(404);
   });
 });
