@@ -76,6 +76,7 @@ organisation's items stay hidden* (every row carries its organisation) and
 
 **Repo:** software-factory-view. **Depends on:** Task 1.
 **Sub-issue:** #213.
+**Status:** [x] implemented on branch `factory/213-planner-api`.
 
 Add the planner routes that list, add and edit items, scoped to the signed-in
 person's organisations like every other route:
