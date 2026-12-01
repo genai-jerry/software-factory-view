@@ -326,6 +326,118 @@ describe("Planner page", () => {
   });
 });
 
+/**
+ * Import screen (task 10, design "Task 10"). Pinned: only admins and owners see
+ * the control; the report shows what was added, skipped and read differently;
+ * a missing "Reported Issue" column shows the API's message; the list
+ * refreshes with the imported items beside the existing ones.
+ */
+describe("Planner import screen", () => {
+  const sheetCsv = "I No,Reported Issue,Reported By,Reported Date,Priority,Status,Comments\n20,Discrepancy in call status marking,Internal,16-Nov-2026,High,Closed,\n";
+
+  async function openImport() {
+    renderAt("/planner");
+    await userEvent.click(await screen.findByRole("button", { name: "Import from sheet" }));
+    return screen.getByRole("dialog", { name: "Import from sheet" });
+  }
+
+  async function fillAndImport(sheet: HTMLElement, csv = sheetCsv) {
+    await userEvent.upload(within(sheet).getByLabelText("CSV file"), new File([csv], "Main.csv", { type: "text/csv" }));
+    await userEvent.selectOptions(within(sheet).getByLabelText("Project"), "p1");
+    await userEvent.type(within(sheet).getByLabelText("Area"), "Main");
+    await userEvent.selectOptions(within(sheet).getByLabelText("Kind for rows without one"), "bug");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Import" }));
+  }
+
+  it.each(["member", "viewer"])("is hidden from a %s", async (r) => {
+    role = r;
+    renderAt("/planner");
+    await screen.findByRole("region", { name: "Beacon" });
+    expect(screen.queryByRole("button", { name: "Import from sheet" })).not.toBeInTheDocument();
+  });
+
+  it.each(["admin", "owner"])("sends the file, project, area and kind for an %s and shows the report", async (r) => {
+    role = r;
+    vi.mocked(api.post).mockResolvedValue({
+      added: 5,
+      skipped: [{ row: 7, reason: "no title" }, { row: 9, reason: 'unreadable date "32-Nov-2026"' }],
+      notes: [{ row: 4, note: 'status "Parked" read as New' }],
+    });
+    const sheet = await openImport();
+    await fillAndImport(sheet);
+    expect(api.post).toHaveBeenCalledWith("/api/planner/import", { csv: sheetCsv, area: "Main", kind: "bug", projectId: "p1" });
+    expect(await within(sheet).findByText("Added 5 items.")).toBeInTheDocument();
+    const skipped = within(sheet).getByRole("list", { name: "Rows skipped" });
+    expect(skipped).toHaveTextContent("Row 7: no title");
+    expect(skipped).toHaveTextContent('Row 9: unreadable date "32-Nov-2026"');
+    expect(within(sheet).getByRole("list", { name: "Rows read differently" })).toHaveTextContent('Row 4: status "Parked" read as New');
+  });
+
+  it("imports into the admin's organisation when no project is chosen", async () => {
+    role = "admin";
+    vi.mocked(api.post).mockResolvedValue({ added: 1, skipped: [], notes: [] });
+    renderAt("/planner");
+    await userEvent.click(await screen.findByRole("button", { name: "Import from sheet" }));
+    const sheet = screen.getByRole("dialog", { name: "Import from sheet" });
+    await userEvent.upload(within(sheet).getByLabelText("CSV file"), new File([sheetCsv], "Main.csv", { type: "text/csv" }));
+    await userEvent.type(within(sheet).getByLabelText("Area"), "Queries");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Import" }));
+    expect(api.post).toHaveBeenCalledWith("/api/planner/import", { csv: sheetCsv, area: "Queries", kind: "idea", orgId: "o1" });
+    expect(await within(sheet).findByText("Added 1 item.")).toBeInTheDocument();
+  });
+
+  it("shows which column is missing when the API refuses the file", async () => {
+    role = "admin";
+    vi.mocked(api.post).mockRejectedValue(new ApiError(400, 'the file has no "Reported Issue" column'));
+    const sheet = await openImport();
+    await fillAndImport(sheet, "Title,Status\nX,New\n");
+    expect(await within(sheet).findByRole("alert")).toHaveTextContent('The file has no "Reported Issue" column.');
+    expect(within(sheet).queryByText(/^Added/)).not.toBeInTheDocument();
+  });
+
+  it("asks for a file and an area before calling the API, and refuses a file over 2 MB", async () => {
+    role = "admin";
+    const sheet = await openImport();
+    await userEvent.click(within(sheet).getByRole("button", { name: "Import" }));
+    expect(within(sheet).getByRole("alert")).toHaveTextContent("Choose the CSV file first.");
+    await userEvent.upload(within(sheet).getByLabelText("CSV file"), new File([sheetCsv], "Main.csv", { type: "text/csv" }));
+    await userEvent.click(within(sheet).getByRole("button", { name: "Import" }));
+    expect(within(sheet).getByRole("alert")).toHaveTextContent("The area is required.");
+    const big = new File(["x".repeat(2 * 1024 * 1024 + 1)], "Big.csv", { type: "text/csv" });
+    await userEvent.upload(within(sheet).getByLabelText("CSV file"), big);
+    await userEvent.type(within(sheet).getByLabelText("Area"), "Main");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Import" }));
+    expect(within(sheet).getByRole("alert")).toHaveTextContent("larger than 2 MB");
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("refreshes the list with the imported items beside the existing ones", async () => {
+    role = "admin";
+    const imported = item({ id: "i9", title: "Discrepancy in call status marking", status: "new", reportedBy: "Internal", sheetNumber: "20" });
+    let done = false;
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname === "/api/planner") {
+        const l = listFor("open", role);
+        if (done) l.groups[0]!.areas[0]!.items.push(imported);
+        return l;
+      }
+      if (url.pathname === "/api/work/targets") return { targets: [{ id: "r1", fullName: "acme/beacon-api", projectId: "p1", projectName: "Beacon", factoryEnabled: true }] };
+      return {};
+    });
+    vi.mocked(api.post).mockImplementation(async () => {
+      done = true;
+      return { added: 1, skipped: [], notes: [] };
+    });
+    const sheet = await openImport();
+    await fillAndImport(sheet);
+    await userEvent.click(await within(sheet).findByRole("button", { name: "Done" }));
+    const beacon = screen.getByRole("region", { name: "Beacon" });
+    expect(await within(beacon).findByRole("link", { name: /Discrepancy in call status marking/ })).toBeInTheDocument();
+    expect(within(beacon).getByRole("link", { name: /Not Interested prospect being called/ })).toBeInTheDocument();
+  });
+});
+
 describe("formatReportedOn", () => {
   it("reads the calendar date without a time zone shift", () => {
     expect(formatReportedOn("2026-11-16")).toBe("16 Nov 2026");

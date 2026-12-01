@@ -1724,6 +1724,9 @@ a.chip-link:hover { text-decoration: underline; }
 .planner-actions label { display: flex; gap: 0.4rem; align-items: center; }
 .planner-actions select { width: auto; min-height: var(--target); }
 .planner-comment { margin-top: 1rem; }
+.planner-import-report { display: grid; gap: 0.5rem; }
+.planner-import-report ul { margin: 0; padding-left: 1.2rem; overflow-wrap: anywhere; }
+.planner-import-report button { justify-self: start; min-height: var(--target); }
 .planner-error { color: var(--red); margin: 0; }
 .planner-delete { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }
 .planner-delete p { flex-basis: 100%; margin: 0; }

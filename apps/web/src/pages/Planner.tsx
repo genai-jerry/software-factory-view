@@ -35,6 +35,10 @@ import type { PlannerComment, PlannerItem, PlannerItemView, PlannerKind, Planner
  * The server checks the same rule, so a hidden control is never the only
  * guard. Every write invalidates ["planner"] and the open item.
  *
+ * Import (task 10, design "Task 10"): admins and owners get "Import from
+ * sheet", which sends one tab's CSV to the import route and shows its report.
+ * Members and viewers never see it; the server refuses them anyway (D3).
+ *
  * Sort and filter live in the URL, so opening an item at /planner/:id and
  * closing it again comes back to the same list.
  */
@@ -64,7 +68,11 @@ export function PlannerPage() {
   // one where this person may write. With a project, the API uses its organisation.
   const writableOrg = list.data?.orgs.find((o) => canWritePlanner(o.role))?.id ?? null;
   const areas = [...new Set(groups.flatMap((g) => g.areas.map((a) => a.area)).filter((a) => a !== ""))].sort();
+  // The organisation an import without a project goes to: the first one this
+  // person administers. With a project, the API uses the project's organisation.
+  const adminOrg = list.data?.orgs.find((o) => isOrgAdminRole(o.role))?.id ?? null;
   const [adding, setAdding] = useState(false);
+  const [importing, setImporting] = useState(false);
 
   return (
     <div className="planner-page">
@@ -73,6 +81,11 @@ export function PlannerPage() {
       {writableOrg && (
         <button type="button" className="primary" onClick={() => setAdding(true)}>
           Add item
+        </button>
+      )}
+      {adminOrg && (
+        <button type="button" onClick={() => setImporting(true)}>
+          Import from sheet
         </button>
       )}
 
@@ -122,6 +135,7 @@ export function PlannerPage() {
 
       {id && <PlannerItemSheet id={id} areas={areas} onClose={() => navigate(`/planner${search}`)} />}
       {adding && writableOrg && <AddItemSheet orgId={writableOrg} areas={areas} onClose={() => setAdding(false)} />}
+      {importing && adminOrg && <ImportSheet orgId={adminOrg} onClose={() => setImporting(false)} />}
     </div>
   );
 }
@@ -550,6 +564,154 @@ function DeleteControl({ busy, error, onDelete }: { busy: boolean; error: string
           {sentence(error)}
         </p>
       )}
+    </div>
+  );
+}
+
+/** The import route's report (design "API", `POST /api/planner/import`). */
+interface ImportReport {
+  added: number;
+  skipped: Array<{ row: number; reason: string }>;
+  notes: Array<{ row: number; note: string }>;
+}
+
+/** The import route refuses a larger body (design D10); the browser says so before uploading. */
+export const IMPORT_MAX_BYTES = 2 * 1024 * 1024;
+
+/**
+ * "Import from sheet" (design "Task 10"): one tab's CSV, the project, the area
+ * (the tab's name) and the kind for rows without one. After the import the
+ * sheet shows the report — added, skipped with reasons, rows read differently —
+ * and the list refreshes. A refusal (such as the missing "Reported Issue"
+ * column) shows the API's own message.
+ */
+function ImportSheet({ orgId, onClose }: { orgId: string; onClose: () => void }) {
+  const qc = useQueryClient();
+  const projects = useProjects();
+  const [file, setFile] = useState<File | null>(null);
+  const [projectId, setProjectId] = useState("");
+  const [area, setArea] = useState("");
+  const [kind, setKind] = useState<PlannerKind>("idea");
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const run = useMutation({
+    mutationFn: async () => {
+      const csv = await file!.text();
+      return api.post<ImportReport>("/api/planner/import", {
+        csv,
+        area: area.trim(),
+        kind,
+        // With a project the API takes its organisation; without one, the one this person administers.
+        ...(projectId ? { projectId } : { orgId }),
+      });
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["planner"] });
+    },
+  });
+
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!file) return setProblem("Choose the CSV file first.");
+    if (file.size > IMPORT_MAX_BYTES) return setProblem("The file is larger than 2 MB. Export one tab at a time.");
+    if (area.trim() === "") return setProblem("The area is required. Use the sheet tab's name.");
+    setProblem(null);
+    run.mutate();
+  }
+
+  const report = run.data;
+  return (
+    <Sheet title="Import from sheet" onClose={onClose}>
+      {report ? (
+        <ImportResult report={report} onClose={onClose} />
+      ) : (
+        <form className="planner-form" onSubmit={submit} noValidate>
+          <p className="muted">Export one tab as CSV: File → Download → Comma-separated values.</p>
+          <label>
+            CSV file
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={(e) => {
+                setFile(e.target.files?.[0] ?? null);
+                setProblem(null);
+              }}
+            />
+          </label>
+          <label>
+            Project
+            <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+              <option value="">No project</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Area
+            <input value={area} placeholder="the sheet tab's name, e.g. Main" onChange={(e) => setArea(e.target.value)} />
+          </label>
+          <label>
+            Kind for rows without one
+            <select value={kind} onChange={(e) => setKind(e.target.value as PlannerKind)}>
+              {PLANNER_KINDS.map((k) => (
+                <option key={k.code} value={k.code}>
+                  {k.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {(problem ?? run.error) && (
+            <p className="planner-error" role="alert">
+              {problem ?? sentence(errorText(run.error) ?? "")}
+            </p>
+          )}
+          <button type="submit" className="primary" disabled={run.isPending}>
+            {run.isPending ? "Importing…" : "Import"}
+          </button>
+        </form>
+      )}
+    </Sheet>
+  );
+}
+
+function ImportResult({ report, onClose }: { report: ImportReport; onClose: () => void }) {
+  return (
+    <div className="planner-import-report" role="status">
+      <p>
+        <strong>
+          Added {report.added} {report.added === 1 ? "item" : "items"}.
+        </strong>
+      </p>
+      {report.skipped.length > 0 && (
+        <>
+          <h3>Rows skipped</h3>
+          <ul aria-label="Rows skipped">
+            {report.skipped.map((s) => (
+              <li key={`s${s.row}`}>
+                Row {s.row}: {s.reason}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {report.notes.length > 0 && (
+        <>
+          <h3>Rows read differently</h3>
+          <ul aria-label="Rows read differently">
+            {report.notes.map((n, i) => (
+              <li key={`n${n.row}-${i}`}>
+                Row {n.row}: {n.note}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <button type="button" onClick={onClose}>
+        Done
+      </button>
     </div>
   );
 }
