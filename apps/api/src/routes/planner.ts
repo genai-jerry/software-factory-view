@@ -1,4 +1,5 @@
 import {
+  PLANNER_KINDS,
   PLANNER_PRIORITIES,
   PLANNER_STATUSES,
   isPlannerKind,
@@ -15,7 +16,8 @@ import {
   type PlannerPriority,
   type PlannerStatus,
 } from "@console/db";
-import { and, count, eq, inArray, ne, type SQL } from "drizzle-orm";
+import type { Db } from "@console/db";
+import { and, asc, count, eq, inArray, ne, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { FastifyInstance } from "fastify";
 import { canWrite, orgRole, requireAuth, type AppDeps, type OrgRole, type RequestCtx } from "../context.js";
@@ -25,7 +27,8 @@ import { canWrite, orgRole, requireAuth, type AppDeps, type OrgRole, type Reques
  * in Compass before (and while) they become factory work (openspec
  * 210-compass-planner). This module is the list, add and edit half of the
  * API (design "API contract", Task 2); comments, status by hand, delete and
- * the import arrive in later tasks.
+ * the import arrive in later tasks. `plannerGrounding` is what a conversation
+ * started from an item reads about it (Task 6, design D6).
  *
  * Every query is scoped to the caller's organisations with a WHERE clause.
  * An item of another organisation answers 404, never 403, so its existence is
@@ -200,7 +203,51 @@ export function groupPlannerItems(items: PlannerItemDto[], sort: PlannerSort): P
     }));
 }
 
-function isUuid(v: unknown): v is string {
+/** The most of an item's log a conversation is given as background (design Task 6). */
+export const MAX_PLANNER_CONTEXT = 8_000;
+
+/**
+ * What a conversation started from a planner item is told about it on every
+ * cold start (design D6): the item's title, kind, priority and area, then its
+ * comment log — people's comments and the sheet's lines, oldest first, status
+ * changes left out. Read live, so the session sees comments added since the
+ * conversation began. The oldest lines go first when the block is too long.
+ * Empty when the item is gone (deleted) or not in `orgId`.
+ */
+export async function plannerGrounding(db: Db, orgId: string, itemId: string, max = MAX_PLANNER_CONTEXT): Promise<string> {
+  const item = (
+    await db
+      .select({ title: plannerItems.title, kind: plannerItems.kind, priority: plannerItems.priority, area: plannerItems.area })
+      .from(plannerItems)
+      .where(and(eq(plannerItems.id, itemId), eq(plannerItems.orgId, orgId)))
+      .limit(1)
+  )[0];
+  if (!item) return "";
+  const log = await db
+    .select({ author: plannerComments.authorName, body: plannerComments.body, createdAt: plannerComments.createdAt })
+    .from(plannerComments)
+    .where(and(eq(plannerComments.itemId, itemId), eq(plannerComments.orgId, orgId), eq(plannerComments.entry, "comment")))
+    .orderBy(asc(plannerComments.createdAt), asc(plannerComments.ordinal));
+  const label = <T extends string>(list: ReadonlyArray<{ code: T; label: string }>, code: T) => list.find((x) => x.code === code)?.label ?? code;
+  const head = [
+    "This conversation started from a planner item:",
+    `Title: ${item.title}`,
+    `Kind: ${label(PLANNER_KINDS, item.kind)}. Priority: ${label(PLANNER_PRIORITIES, item.priority)}.${item.area ? ` Area: ${item.area}.` : ""}`,
+  ].join("\n");
+  const lines = log.map((c) => `- ${c.createdAt.toISOString().slice(0, 10)} ${c.author}: ${c.body.replace(/\s+/g, " ").trim()}`);
+  const render = (trimmed: boolean) =>
+    lines.length === 0 ? `${head}\nComments: none yet.` : `${head}\nComments, oldest first${trimmed ? " (older ones left out)" : ""}:\n${lines.join("\n")}`;
+  let trimmed = false;
+  let out = render(false);
+  while (out.length > max && lines.length > 0) {
+    lines.shift();
+    trimmed = true;
+    out = render(trimmed);
+  }
+  return out.length > max ? out.slice(0, max) : out;
+}
+
+export function isUuid(v: unknown): v is string {
   return typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 }
 

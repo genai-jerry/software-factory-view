@@ -168,6 +168,7 @@ owners and hidden from viewers:
 
 **Repo:** software-factory-view. **Depends on:** Task 2.
 **Sub-issue:** #216.
+**Status:** [x] implemented on branch `factory/216-start-conversation-from-item`.
 
 Let a conversation be started from a planner item, on the API side:
 
