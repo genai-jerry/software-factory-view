@@ -83,14 +83,8 @@ export interface PlannerCommentDto {
   createdAt: string;
 }
 
-/** An item's log, oldest first (design Task 3: ordered by `created_at, ordinal`). */
-async function loadComments(deps: AppDeps, ctx: RequestCtx, itemId: string): Promise<PlannerCommentDto[]> {
-  const rows = await deps.dbh.db
-    .select()
-    .from(plannerComments)
-    .where(and(eq(plannerComments.itemId, itemId), inArray(plannerComments.orgId, ctx.orgIds)))
-    .orderBy(asc(plannerComments.createdAt), asc(plannerComments.ordinal));
-  return rows.map((c) => ({
+function toCommentDto(c: typeof plannerComments.$inferSelect): PlannerCommentDto {
+  return {
     id: c.id,
     entry: c.entry,
     authorKind: c.authorKind,
@@ -99,7 +93,17 @@ async function loadComments(deps: AppDeps, ctx: RequestCtx, itemId: string): Pro
     fromStatus: c.fromStatus,
     toStatus: c.toStatus,
     createdAt: c.createdAt.toISOString(),
-  }));
+  };
+}
+
+/** An item's log, oldest first (design Task 3: ordered by `created_at, ordinal`). */
+async function loadComments(deps: AppDeps, ctx: RequestCtx, itemId: string): Promise<PlannerCommentDto[]> {
+  const rows = await deps.dbh.db
+    .select()
+    .from(plannerComments)
+    .where(and(eq(plannerComments.itemId, itemId), inArray(plannerComments.orgId, ctx.orgIds)))
+    .orderBy(asc(plannerComments.createdAt), asc(plannerComments.ordinal));
+  return rows.map(toCommentDto);
 }
 
 /** The signed-in person's display name, as the log and "reported by" record it. */
@@ -435,17 +439,7 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
       })
       .returning();
     const c = inserted[0]!;
-    const comment: PlannerCommentDto = {
-      id: c.id,
-      entry: c.entry,
-      authorKind: c.authorKind,
-      author: c.authorName,
-      body: c.body,
-      fromStatus: c.fromStatus,
-      toStatus: c.toStatus,
-      createdAt: c.createdAt.toISOString(),
-    };
-    return reply.code(201).send({ comment });
+    return reply.code(201).send({ comment: toCommentDto(c) });
   });
 
   /**
