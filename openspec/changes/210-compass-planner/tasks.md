@@ -48,6 +48,7 @@ graph TD
 
 **Repo:** software-factory-view. **Depends on:** nothing.
 **Sub-issue:** #212.
+**Status:** [x] implemented on branch `factory/212-planner-tables`.
 
 Add the planner's own tables to the shared database package, as
 console-native tables beside the Shape conversation tables, with a new
