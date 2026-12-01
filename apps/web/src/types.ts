@@ -752,6 +752,8 @@ export interface ShapeConversation {
     issueId: string | null;
     /** Set when the idea is about an epic: it reads the epic's branch and documents. */
     epic?: ShapeEpicRef | null;
+    /** The planner item the conversation started from (epic #210); null once the item is deleted. */
+    plannerItem?: { id: string; title: string } | null;
   };
   messages: ShapeMessage[];
 }

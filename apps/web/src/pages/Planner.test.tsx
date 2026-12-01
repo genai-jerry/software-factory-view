@@ -326,6 +326,127 @@ describe("Planner page", () => {
   });
 });
 
+/**
+ * Task 8: "Shape this" on an idea or a query, "Investigate this" on a bug,
+ * for writers only. The repository picker puts the item's project first; a
+ * 409 asks before a second conversation takes the link; the item shows who
+ * started its conversation and opens it only for that person.
+ */
+describe("Planner page — Shape this and Investigate this", () => {
+  const twoProjects = {
+    targets: [
+      { id: "r9", fullName: "acme/lens-app", projectId: "p9", projectName: "Lens", factoryEnabled: true },
+      { id: "r1", fullName: "acme/beacon-api", projectId: "p1", projectName: "Beacon", factoryEnabled: true },
+      { id: "r2", fullName: "acme/beacon-web", projectId: "p1", projectName: "Beacon", factoryEnabled: true },
+      { id: "r5", fullName: "acme/loose-tool", projectId: null, projectName: null, factoryEnabled: true },
+    ],
+  };
+
+  function serve(current: PlannerItem) {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname === "/api/planner") return listFor("open", role);
+      if (url.pathname === `/api/planner/${current.id}`) return { item: current, comments: [], role };
+      if (url.pathname === "/api/work/targets") return twoProjects;
+      return {};
+    });
+  }
+
+  function renderWithShape(path: string) {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={[path]}>
+          <Routes>
+            <Route path="/planner/:id" element={<PlannerPage />} />
+            <Route path="/shape/:id" element={<p>Shape conversation open</p>} />
+            <Route path="/investigate/:id" element={<p>Investigation open</p>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("offers Investigate this on a bug and Shape this on an idea or a query", async () => {
+    serve(open);
+    const { unmount } = renderWithShape("/planner/i1");
+    const sheet = await screen.findByRole("dialog", { name: open.title });
+    expect(await within(sheet).findByRole("button", { name: "Investigate this" })).toBeInTheDocument();
+    expect(within(sheet).queryByRole("button", { name: "Shape this" })).not.toBeInTheDocument();
+    unmount();
+
+    for (const it of [loose, query]) {
+      serve(it);
+      const r = renderWithShape(`/planner/${it.id}`);
+      const s = await screen.findByRole("dialog", { name: it.title });
+      expect(await within(s).findByRole("button", { name: "Shape this" })).toBeInTheDocument();
+      expect(within(s).queryByRole("button", { name: "Investigate this" })).not.toBeInTheDocument();
+      r.unmount();
+    }
+  });
+
+  it("shows a viewer neither button", async () => {
+    role = "viewer";
+    serve(open);
+    renderWithShape("/planner/i1");
+    const sheet = await screen.findByRole("dialog", { name: open.title });
+    await within(sheet).findByText("Uability");
+    expect(within(sheet).queryByRole("button", { name: /this$/ })).not.toBeInTheDocument();
+  });
+
+  it("lists the item's project first, then starts the investigation and opens it", async () => {
+    serve(open);
+    vi.mocked(api.post).mockResolvedValue({ id: "c7" });
+    renderWithShape("/planner/i1");
+    const sheet = await screen.findByRole("dialog", { name: open.title });
+    await userEvent.click(await within(sheet).findByRole("button", { name: "Investigate this" }));
+    const pick = await within(sheet).findByLabelText("Where did it happen");
+    const labels = within(pick).getAllByRole("option").map((o) => o.textContent);
+    expect(labels).toEqual(["All of Beacon", "beacon-api", "beacon-web", "lens-app", "loose-tool"]);
+    expect(labels).not.toContain("Something new (no repository yet)");
+    expect(pick).toHaveValue("project:p1");
+
+    await userEvent.selectOptions(pick, "r2");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Investigate this" }));
+    expect(api.post).toHaveBeenCalledWith("/api/shape", { plannerItemId: "i1", repoId: "r2" });
+    expect(await screen.findByText("Investigation open")).toBeInTheDocument();
+  });
+
+  it("asks before replacing a conversation someone already started, and resends with replace", async () => {
+    serve(loose);
+    vi.mocked(api.post)
+      .mockRejectedValueOnce(new ApiError(409, "Asha already started a conversation on this item", { error: "x", linkedBy: "Asha", conversationTitle: "Dark theme" }))
+      .mockResolvedValueOnce({ id: "c8" });
+    renderWithShape("/planner/i3");
+    const sheet = await screen.findByRole("dialog", { name: loose.title });
+    await userEvent.click(await within(sheet).findByRole("button", { name: "Shape this" }));
+    await within(sheet).findByLabelText("Which product");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Shape this" }));
+    expect(await within(sheet).findByText("Asha already started a conversation on this item: Dark theme.")).toBeInTheDocument();
+    expect(api.post).toHaveBeenLastCalledWith("/api/shape", { plannerItemId: "i3", repoId: "r9" });
+
+    await userEvent.click(within(sheet).getByRole("button", { name: "Start a new one" }));
+    expect(api.post).toHaveBeenLastCalledWith("/api/shape", { plannerItemId: "i3", repoId: "r9", replace: true });
+    expect(await screen.findByText("Shape conversation open")).toBeInTheDocument();
+  });
+
+  it("shows who started the conversation and the issue, and opens the conversation only for its author", async () => {
+    const linked = item({ conversation: { id: "c5", kind: "investigate", title: "Why are Not Interested leads called?", startedBy: "Asha", mine: false }, issue: { url: "https://github.com/acme/beacon-api/issues/62", number: 62, repo: "acme/beacon-api" } });
+    serve(linked);
+    const r = renderWithShape("/planner/i1");
+    let sheet = await screen.findByRole("dialog", { name: linked.title });
+    expect(await within(sheet).findByText(/Conversation started by Asha/)).toBeInTheDocument();
+    expect(within(sheet).queryByRole("link", { name: "Why are Not Interested leads called?" })).not.toBeInTheDocument();
+    expect(within(sheet).getByRole("link", { name: "acme/beacon-api#62" })).toHaveAttribute("href", "https://github.com/acme/beacon-api/issues/62");
+    r.unmount();
+
+    serve({ ...linked, conversation: { ...linked.conversation!, mine: true } });
+    renderWithShape("/planner/i1");
+    sheet = await screen.findByRole("dialog", { name: linked.title });
+    expect(await within(sheet).findByRole("link", { name: "Why are Not Interested leads called?" })).toHaveAttribute("href", "/investigate/c5");
+  });
+});
+
 describe("formatReportedOn", () => {
   it("reads the calendar date without a time zone shift", () => {
     expect(formatReportedOn("2026-11-16")).toBe("16 Nov 2026");
