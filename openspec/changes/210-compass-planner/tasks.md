@@ -221,6 +221,7 @@ override*, *Status changes are logged* (the automatic moves).
 
 **Repo:** software-factory-view. **Depends on:** Task 5 and Task 6.
 **Sub-issue:** #220.
+**Status:** [x] implemented on branch `factory/220-shape-this-on-planner`.
 
 Show the conversation link on the Planner page and on the Shape and
 Investigate pages:

@@ -81,6 +81,27 @@ const cards = [
 ];
 
 describe("ShapePage", () => {
+  // Task 8 (epic #210): a conversation started from a planner item links back to it.
+  it("shows the planner item a conversation started from, as a link back", async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/api/shape") return { conversations: summaries };
+      if (path === "/api/work/targets") return targets;
+      if (path === "/api/shape/c1") return { ...conversation, conversation: { ...conversation.conversation, plannerItem: { id: "i1", title: "Not Interested prospect being called" } } };
+      if (path.startsWith("/api/board")) return { columns: [], cards };
+      return {};
+    });
+    renderAt("/shape/c1");
+    const link = await screen.findByRole("link", { name: "Not Interested prospect being called" });
+    expect(link).toHaveAttribute("href", "/planner/i1");
+    expect(link.parentElement).toHaveTextContent("From the planner: Not Interested prospect being called");
+  });
+
+  it("shows no planner line on a conversation not started from an item", async () => {
+    renderAt("/shape/c1");
+    expect(await screen.findByRole("heading", { level: 1, name: "Day-wise calling panel" })).toBeInTheDocument();
+    expect(screen.queryByText(/From the planner/)).not.toBeInTheDocument();
+  });
+
   it("lists the person's ideas and opens a new one in the chosen repository", async () => {
     vi.mocked(api.post).mockResolvedValue({ id: "c9" });
     renderAt("/shape");

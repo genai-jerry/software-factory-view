@@ -22,6 +22,7 @@ import {
   type PlannerStatusFilter,
 } from "../lib/planner.js";
 import type { PlannerComment, PlannerItem, PlannerItemView, PlannerKind, PlannerList, PlannerPriority, PlannerStatus } from "../types.js";
+import { NEW_PRODUCT, targetOptions, type Target as ShapeTarget } from "./Shape.js";
 
 /**
  * Planner — the team's ideas, bugs and queries in one list (epic #210, task 4;
@@ -38,6 +39,11 @@ import type { PlannerComment, PlannerItem, PlannerItemView, PlannerKind, Planner
  * Import (task 10, design "Task 10"): admins and owners get "Import from
  * sheet", which sends one tab's CSV to the import route and shows its report.
  * Members and viewers never see it; the server refuses them anyway (D3).
+ *
+ * Shape this / Investigate this (task 8, design "Task 8"): a writer starts a
+ * conversation from the item in a repository they pick, the item's project
+ * offered first. The item shows who started its conversation; only that
+ * person gets a link to open it (the conversation stays private).
  *
  * Sort and filter live in the URL, so opening an item at /planner/:id and
  * closing it again comes back to the same list.
@@ -432,6 +438,7 @@ function PlannerItemSheet({ id, areas, onClose }: { id: string; areas: string[];
             </p>
           )}
           <h3>Log</h3>
+          {writer && <StartConversation item={item} />}
           <PlannerLog comments={comments} />
           {writer && <CommentBox path={path} onAdded={refresh} />}
           {admin && <DeleteControl busy={remove.isPending} error={errorText(remove.error)} onDelete={() => remove.mutate()} />}
@@ -468,7 +475,12 @@ function ItemDetails({ item }: { item: PlannerItem }) {
         <>
           <dt>Conversation</dt>
           <dd>
-            {item.conversation.title} — started by {item.conversation.startedBy}
+            {item.conversation.mine ? (
+              <Link to={`${item.conversation.kind === "investigate" ? "/investigate" : "/shape"}/${item.conversation.id}`}>{item.conversation.title}</Link>
+            ) : (
+              item.conversation.title
+            )}
+            {" — "}Conversation started by {item.conversation.startedBy}
           </dd>
         </>
       )}
@@ -483,6 +495,131 @@ function ItemDetails({ item }: { item: PlannerItem }) {
         </>
       )}
     </dl>
+  );
+}
+
+/**
+ * The choices for where a conversation from an item runs: the Shape page's
+ * own list (design "Task 8"), without "something new", with the item's
+ * project — "All of <project>" and its repositories — moved to the front.
+ */
+export function plannerTargetOptions(enabled: ShapeTarget[], projectId: string | null): Array<{ value: string; label: string }> {
+  const options = targetOptions(enabled).filter((o) => o.value !== NEW_PRODUCT);
+  if (!projectId) return options;
+  const inProject = new Set([`project:${projectId}`, ...enabled.filter((t) => t.projectId === projectId).map((t) => t.id)]);
+  return [...options.filter((o) => inProject.has(o.value)), ...options.filter((o) => !inProject.has(o.value))];
+}
+
+/** What a 409 from POST /api/shape carries: who holds the item's conversation. */
+interface LinkHolder {
+  linkedBy: string;
+  conversationTitle: string;
+}
+
+function linkHolderOf(e: unknown): LinkHolder | null {
+  if (!(e instanceof ApiError) || e.status !== 409) return null;
+  const body = (e.body ?? {}) as Partial<LinkHolder>;
+  return { linkedBy: body.linkedBy || "Someone", conversationTitle: body.conversationTitle ?? "" };
+}
+
+/**
+ * "Shape this" on an idea or a query, "Investigate this" on a bug. Pressing it
+ * asks for the repository; the API picks the lane from the item's kind. When
+ * someone already started a conversation on the item, the API answers 409 and
+ * the person confirms before a new one takes the link (design D7).
+ */
+function StartConversation({ item }: { item: PlannerItem }) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const investigate = item.kind === "bug";
+  const label = investigate ? "Investigate this" : "Shape this";
+  const [picking, setPicking] = useState(false);
+  const [choice, setChoice] = useState("");
+  const targets = useQuery({
+    queryKey: ["work-targets"],
+    queryFn: () => api.get<{ targets: ShapeTarget[] }>("/api/work/targets"),
+    enabled: picking,
+  });
+  const enabled = (targets.data?.targets ?? []).filter((t) => t.factoryEnabled);
+  const options = plannerTargetOptions(enabled, item.projectId);
+  const chosen = choice || options[0]?.value || "";
+  const pickId = useId();
+
+  const start = useMutation({
+    mutationFn: (replace: boolean) =>
+      api.post<{ id: string }>("/api/shape", {
+        plannerItemId: item.id,
+        ...(chosen.startsWith("project:") ? { projectId: chosen.slice("project:".length) } : { repoId: chosen }),
+        ...(replace ? { replace: true } : {}),
+      }),
+    onSuccess: (r) => {
+      void qc.invalidateQueries({ queryKey: ["planner"] });
+      void qc.invalidateQueries({ queryKey: ["planner-item", item.id] });
+      void qc.invalidateQueries({ queryKey: ["shape"] });
+      navigate(`${investigate ? "/investigate" : "/shape"}/${r.id}`);
+    },
+  });
+  const holder = linkHolderOf(start.error);
+
+  if (!picking) {
+    return (
+      <div className="planner-start">
+        <button type="button" className="primary" onClick={() => setPicking(true)}>
+          {label}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="planner-start">
+      <label htmlFor={pickId}>{investigate ? "Where did it happen" : "Which product"}</label>
+      {targets.isLoading ? (
+        <p className="muted">Reading the projects…</p>
+      ) : options.length === 0 ? (
+        <p className="muted">No repository is set up for the factory yet.</p>
+      ) : (
+        <select id={pickId} value={chosen} onChange={(e) => setChoice(e.target.value)}>
+          {options.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      )}
+      {holder ? (
+        <div className="planner-replace" role="alert">
+          <p>
+            {holder.linkedBy} already started a conversation on this item{holder.conversationTitle ? `: ${holder.conversationTitle}` : ""}.
+          </p>
+          <button type="button" className="primary" disabled={start.isPending} onClick={() => start.mutate(true)}>
+            Start a new one
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              start.reset();
+              setPicking(false);
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <>
+          <button type="button" className="primary" disabled={!chosen || start.isPending} onClick={() => start.mutate(false)}>
+            {start.isPending ? "Opening…" : label}
+          </button>
+          <button type="button" onClick={() => setPicking(false)}>
+            Cancel
+          </button>
+          {start.error && (
+            <p className="planner-error" role="alert">
+              {sentence(errorText(start.error) ?? "")}
+            </p>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 

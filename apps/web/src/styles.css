@@ -1730,4 +1730,9 @@ a.chip-link:hover { text-decoration: underline; }
 .planner-error { color: var(--red); margin: 0; }
 .planner-delete { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }
 .planner-delete p { flex-basis: 100%; margin: 0; }
+.planner-start { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0 0 1rem; }
+.planner-start label { flex-basis: 100%; }
+.planner-start select { min-height: var(--target); max-width: 100%; }
+.planner-replace { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; flex-basis: 100%; }
+.planner-replace p { flex-basis: 100%; margin: 0; }
 .planner-page > button.primary { margin: 0 0 1rem; min-height: var(--target); }
