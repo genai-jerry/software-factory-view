@@ -1066,6 +1066,19 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
           attachments.map((a) => `- [${a.name}](${origin}/api/shape/attachments/${a.id})`).join("\n"),
       );
     }
+    // Started from a planner item and still holding its link (epic 210, design
+    // Task 7): the issue points back at the item. A visible line, so the body
+    // can never trim to `Approved`.
+    const planned = conv.plannerItemId
+      ? ((
+          await db
+            .select()
+            .from(plannerItems)
+            .where(and(eq(plannerItems.id, conv.plannerItemId), eq(plannerItems.orgId, conv.orgId), eq(plannerItems.conversationId, conv.id)))
+            .limit(1)
+        )[0] ?? null)
+      : null;
+    if (planned) parts.push(`Planner item: [${mdLinkText(planned.title)}](${origin}/planner/${planned.id})`);
     parts.push(`<!-- ${conv.kind === "investigate" ? "investigated" : "shaped"} in Compass: ${origin}/${conv.kind === "investigate" ? "investigate" : "shape"}/${conv.id} -->`);
     if (!conv.repoId || !conv.repoFullName) return reply.code(400).send({ error: "pick the repository the work opens in" });
     const homeId = conv.repoId;
@@ -1106,6 +1119,32 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         updatedAt: new Date(),
       })
       .where(eq(shapeConversations.id, conv.id));
+    if (planned) {
+      // The item follows the work only if this conversation still holds its
+      // link: a replaced conversation opens its issue and leaves the item alone.
+      const now = (
+        await db
+          .select({ id: plannerItems.id, orgId: plannerItems.orgId, status: plannerItems.status })
+          .from(plannerItems)
+          .where(and(eq(plannerItems.id, planned.id), eq(plannerItems.conversationId, conv.id)))
+          .limit(1)
+      )[0];
+      if (now) {
+        const me = (await db.select({ name: users.name, login: users.login }).from(users).where(eq(users.id, ctx.userId)).limit(1))[0];
+        await movePlannerStatus(
+          db,
+          now,
+          "in_progress",
+          { kind: "person", userId: ctx.userId, name: me?.name || me?.login || ctx.login },
+          { issueRepoId: homeId, issueNumber: issue.number, issueUrl: issue.html_url, issueClosedSeenAt: null },
+        );
+      }
+    }
     return { number: issue.number, htmlUrl: issue.html_url, epicId: existing?.id ?? null };
   });
+}
+
+/** A title as markdown link text: brackets and backslashes escaped, one line. */
+export function mdLinkText(s: string): string {
+  return s.replace(/\s+/g, " ").trim().replace(/[\\[\]]/g, (c) => `\\${c}`);
 }

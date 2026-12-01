@@ -1,5 +1,5 @@
 import { loadConfig, AppAuth } from "@console/core";
-import { comments, issues, issueStateHistory, pullRequests, runs, threadEntries, threads, webhookDeliveries } from "@console/db";
+import { comments, issues, issueStateHistory, plannerComments, plannerItems, pullRequests, repos, runs, threadEntries, threads, webhookDeliveries } from "@console/db";
 import { describe, expect, it } from "vitest";
 import { processWebhook, type WebhookJob } from "../src/ingest.js";
 import { fixtureDeliveries } from "./fixtures.js";
@@ -10,6 +10,36 @@ const auth = new AppAuth({ apiUrl: "https://api.invalid", appId: "", privateKeyP
 
 async function ledgerInsert(db: Awaited<ReturnType<typeof testDb>>["db"], job: WebhookJob): Promise<void> {
   await db.insert(webhookDeliveries).values({ deliveryGuid: job.deliveryGuid, event: job.event }).onConflictDoNothing();
+}
+
+/** The fixtures' task #21, closed on GitHub: the close a linked planner item follows. */
+function closeTask21(): WebhookJob {
+  const at = "2026-08-03T09:00:00Z";
+  return {
+    deliveryGuid: "guid-close-21",
+    event: "issues",
+    payload: {
+      action: "closed",
+      issue: {
+        id: 21, node_id: "I_task21", number: 21, title: "task(backend): reminder scheduler", state: "closed",
+        body: "Parent: #16\n\nImplement the scheduler.", user: { login: "factory-bot" }, labels: [{ name: "factory:ready" }],
+        created_at: "2026-08-01T12:00:00Z", updated_at: at, closed_at: at,
+        html_url: "https://github.com/acme/insurance-app-base/issues/21",
+      },
+      repository: { node_id: "R_repo1", full_name: "acme/insurance-app-base", default_branch: "main", private: true },
+      installation: { id: 777 },
+      sender: { login: "alice" },
+    },
+  };
+}
+
+/** Once the installation has made the repo row, link a planner item to task #21. */
+async function linkPlannerItem(db: Awaited<ReturnType<typeof testDb>>["db"]): Promise<void> {
+  const repo = (await db.select().from(repos).limit(1))[0]!;
+  await db.insert(plannerItems).values({
+    orgId: repo.orgId, title: "Reminder scheduler", kind: "idea", status: "in_progress", reportedBy: "Internal",
+    reportedOn: "2026-07-30", issueRepoId: repo.id, issueNumber: 21,
+  });
 }
 
 async function snapshot(db: Awaited<ReturnType<typeof testDb>>["db"]) {
@@ -31,7 +61,12 @@ async function snapshot(db: Awaited<ReturnType<typeof testDb>>["db"]) {
   const threadRows = (await db.select().from(threads)).map((t) => t.topicRef).sort();
   const entryRows = (await db.select().from(threadEntries)).length;
   const runRows = (await db.select().from(runs)).map((r) => ({ id: r.ghRunId, role: r.role, conclusion: r.conclusion }));
+  // A planner item linked to task #21 follows its close (epic 210, Task 7).
+  const plannerRows = (await db.select().from(plannerItems)).map((p) => ({ title: p.title, status: p.status, seen: p.issueClosedSeenAt?.toISOString() ?? null }));
+  const plannerLog = (await db.select().from(plannerComments)).map((c) => ({ body: c.body, from: c.fromStatus, to: c.toStatus }));
   return {
+    planner: plannerRows,
+    plannerLog,
     issues: issueRows.sort((a, b) => a.number - b.number),
     comments: commentRows.sort((a, b) => a.node.localeCompare(b.node)),
     prs: prRows,
@@ -74,24 +109,33 @@ describe("projection pipeline", () => {
 
   it("is idempotent and order-tolerant: shuffled + duplicated replay converges to the same state", async () => {
     const forward = await testDb();
-    for (const job of fixtureDeliveries()) {
+    const [first, ...others] = [...fixtureDeliveries(), closeTask21()];
+    for (const job of [first!, ...others]) {
       await ledgerInsert(forward.db, job);
       await processWebhook(forward.db, cfg, auth, job);
+      if (job === first) await linkPlannerItem(forward.db);
     }
     const expected = await snapshot(forward.db);
+    expect(expected.planner).toEqual([{ title: "Reminder scheduler", status: "needs_confirmation", seen: "2026-08-03T09:00:00.000Z" }]);
+    expect(expected.plannerLog).toEqual([{ body: "Issue acme/insurance-app-base#21 closed", from: "in_progress", to: "needs_confirmation" }]);
 
     // Reversed within constraints (installation first so repo rows exist — in
     // production ensureRepo creates them on demand from any event), plus every
     // delivery processed twice.
-    const jobs = fixtureDeliveries();
+    const jobs = [...fixtureDeliveries(), closeTask21()];
     const [install, ...rest] = jobs;
     const shuffled = [install!, ...rest.reverse(), ...jobs];
     const replay = await testDb();
-    for (const job of shuffled) {
+    for (const [i, job] of shuffled.entries()) {
       await ledgerInsert(replay.db, job);
       await processWebhook(replay.db, cfg, auth, job);
+      if (i === 0) await linkPlannerItem(replay.db);
     }
     const got = await snapshot(replay.db);
+
+    // The linked item moved once, whatever the order and however often the close arrived.
+    expect(got.planner).toEqual(expected.planner);
+    expect(got.plannerLog).toEqual(expected.plannerLog);
 
     expect(got.issues).toEqual(expected.issues);
     expect(got.comments).toEqual(expected.comments);
