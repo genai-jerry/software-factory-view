@@ -1609,7 +1609,7 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
      is its last row, so the composer is always on screen. */
   .shape-chat {
     display: flex; flex-direction: column;
-    height: max(18rem, calc(var(--vv-h, 100dvh) - var(--chat-top, 0px) - var(--nav-h) - var(--safe-bottom)));
+    height: max(18rem, calc(var(--vv-h, 100dvh) - var(--chat-top, 0px) - var(--bar-offset)));
   }
   .shape-chat > * { flex: none; }
   .shape-chat > .shape-messages { flex: 1 1 auto; min-height: 0; max-height: none; }
@@ -1617,6 +1617,7 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
      iPhone the nav would sit between the keyboard and the composer: hide it,
      and let the chat take the whole free height (Shape.tsx scrolls it to the
      top of the screen). */
+  .shell.keyboard-open { --bar-offset: 0px; }
   .shell.keyboard-open .bottom-nav { display: none; }
   .shell.keyboard-open .shape-chat { height: var(--vv-h, 100dvh); }
 }
