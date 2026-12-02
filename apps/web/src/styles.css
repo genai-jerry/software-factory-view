@@ -48,6 +48,9 @@
   --target: 44px;
   /* The bottom nav's height, safe area excluded (design D3). Sticky bars sit on top of it. */
   --nav-h: 3.5rem;
+  /* How far a sticky bar sits from the bottom of the screen (design D3): 0 by
+     default, the bottom nav's full height inside the shell under 1024px. */
+  --bar-offset: 0px;
   --radius: 4px;
   --font: "IBM Plex Sans", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -887,6 +890,11 @@ ol.run-events time {
 .focus-controls select { width: auto; max-width: 100%; min-height: var(--target); }
 
 .shell-body { display: flex; flex: 1; min-width: 0; }
+/* Under 1024px the bottom nav shows, so every sticky bar in the shell stacks on
+   top of it (epic 178, design D3). Pages outside the shell keep 0. */
+@media (max-width: 1023px) {
+  .shell { --bar-offset: calc(var(--nav-h) + var(--safe-bottom)); }
+}
 .sidenav { display: none; }
 .sidenav-foot { margin-top: auto; display: grid; gap: 0.25rem; }
 .sidenav-more { display: grid; gap: 2px; margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--border); }
@@ -1045,7 +1053,8 @@ ol.run-events time {
   border-top: 1px solid var(--border);
   z-index: 5;
 }
-.shell .action-bar { bottom: calc(3.2rem + var(--safe-bottom)); }
+/* Inside the shell the bar sits on the nav, which already carries the safe area. */
+.shell .action-bar { bottom: var(--bar-offset); padding-bottom: 0.75rem; }
 
 .github-link {
   display: inline-flex;
@@ -1129,7 +1138,7 @@ ol.run-events time {
 
 .thread-composer {
   position: sticky;
-  bottom: 0;
+  bottom: var(--bar-offset);
   background: var(--bg-panel);
   padding-top: 0.5rem;
 }
@@ -1174,9 +1183,12 @@ ol.run-events time {
 
 .settings-save {
   position: sticky;
-  bottom: calc(3.2rem + var(--safe-bottom));
-  background: var(--bg);
+  bottom: var(--bar-offset);
+  margin-top: 0.6rem;
   padding: 0.75rem 0;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  z-index: 5;
 }
 
 .home-body .primary,
@@ -1211,8 +1223,6 @@ ol.run-events time {
   }
   .bottom-nav { display: none; }
   .main { padding: 1.5rem 2rem; }
-  .shell .action-bar,
-  .settings-save { bottom: 0; }
   .focus-clear { min-height: var(--target); padding: 0 0.5rem; }
 }
 

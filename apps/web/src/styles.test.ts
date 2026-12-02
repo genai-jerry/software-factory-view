@@ -51,3 +51,51 @@ describe("styles.css screen sizes", () => {
     expect(css).toMatch(/@media \(max-width: 1023px\) \{\s*button,[^{]*\{\s*min-height: var\(--target\);\s*min-width: var\(--target\);/);
   });
 });
+
+/*
+ * Design D3 (epic #178, Task 3): every sticky bar sits on the bottom nav's one
+ * height, never on a guess, so a bar and the nav cannot overlap.
+ */
+describe("styles.css sticky bars sit above the bottom nav", () => {
+  /** The declarations of the first rule whose selector list is exactly `selector`. */
+  function rule(selector: string): string {
+    const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const m = new RegExp(`(?:^|\\n|\\})\\s*${esc}\\s*\\{([^}]*)\\}`).exec(css);
+    expect(m, `no rule for ${selector}`).not.toBeNull();
+    return m![1]!;
+  }
+
+  it("lifts the bars by the nav's full height inside the shell under 1024px", () => {
+    expect(rule(":root")).toMatch(/--bar-offset:\s*0px;/);
+    expect(css).toMatch(
+      /@media \(max-width: 1023px\) \{\s*\.shell \{ --bar-offset: calc\(var\(--nav-h\) \+ var\(--safe-bottom\)\); \}/,
+    );
+    // The nav itself is exactly that tall, so the bars stack flush on it.
+    expect(rule(".bottom-nav")).toMatch(/height:\s*calc\(var\(--nav-h\) \+ var\(--safe-bottom\)\)/);
+  });
+
+  it.each([".shell .action-bar", ".settings-save", ".thread-composer"])("%s sits at the bar offset", (sel) => {
+    expect(rule(sel)).toMatch(/bottom:\s*var\(--bar-offset\)/);
+  });
+
+  it("never guesses the nav height or resets a bar to the screen edge", () => {
+    expect(css).not.toMatch(/3\.2rem/);
+    expect(css).not.toMatch(/\.settings-save\s*\{\s*bottom:\s*0/);
+    expect(css).not.toMatch(/\.shell \.action-bar,\s*\.settings-save\s*\{/);
+  });
+
+  it("keeps the action bar from adding the safe area the nav already carries", () => {
+    expect(rule(".shell .action-bar")).toMatch(/padding-bottom:\s*0\.75rem;/);
+  });
+
+  it("draws the save bar as a bar, above the page and below the nav", () => {
+    const save = rule(".settings-save");
+    expect(save).toMatch(/border-top:\s*1px solid var\(--border\)/);
+    expect(save).toMatch(/background:\s*var\(--bg\)/);
+    expect(save).toMatch(/margin-top:\s*0\.6rem/);
+    const z = Number(/z-index:\s*(\d+)/.exec(save)?.[1]);
+    const navZ = Number(/z-index:\s*(\d+)/.exec(rule(".bottom-nav"))?.[1]);
+    expect(z).toBeGreaterThan(0);
+    expect(z).toBeLessThan(navZ);
+  });
+});

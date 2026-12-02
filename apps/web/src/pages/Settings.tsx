@@ -705,7 +705,7 @@ function InsightSection({
       </div>
       {save.isError && <div className="banner error" style={{ marginTop: "0.5rem" }}>{(save.error as ApiError).message}</div>}
       {canEdit && (
-        <div className="row settings-save" style={{ marginTop: "0.6rem" }}>
+        <div className="row settings-save">
           <button
             className="primary"
             disabled={save.isPending || (provider !== "anthropic" && !model)}
