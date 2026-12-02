@@ -475,6 +475,11 @@ function Conversation({ id }: { id: string }) {
     shell.classList.add("keyboard-open");
     return () => shell.classList.remove("keyboard-open");
   }, [keyboardOpen]);
+  // A tap on a composer button would move focus off the message box as the
+  // finger goes down: the nav comes back and the chat shrinks before the tap
+  // ends, so the tap lands below the button and is lost. The buttons keep the
+  // focus where it is instead; the keyboard stays open, as in any chat app.
+  const keepTyping = (e: { preventDefault: () => void }) => e.preventDefault();
   useEffect(() => {
     if (!keyboardOpen) return;
     chatRef.current?.scrollIntoView?.({ block: "start" });
@@ -705,7 +710,7 @@ function Conversation({ id }: { id: string }) {
                   {pending.map((p) => (
                     <span key={p.key} className="shape-thumb">
                       <img src={p.dataUrl} alt={p.name} />
-                      <button type="button" aria-label={`Remove ${p.name}`} onClick={() => setPending((l) => l.filter((x) => x.key !== p.key))}>
+                      <button type="button" aria-label={`Remove ${p.name}`} onPointerDown={keepTyping} onMouseDown={keepTyping} onClick={() => setPending((l) => l.filter((x) => x.key !== p.key))}>
                         ×
                       </button>
                     </span>
@@ -738,10 +743,10 @@ function Conversation({ id }: { id: string }) {
                     e.target.value = "";
                   }}
                 />
-                <button type="button" className="secondary" onClick={() => fileRef.current?.click()} disabled={composerBusy}>
+                <button type="button" className="secondary" onPointerDown={keepTyping} onMouseDown={keepTyping} onClick={() => fileRef.current?.click()} disabled={composerBusy}>
                   Attach image
                 </button>
-                <button type="button" className="primary" onClick={submit} disabled={composerBusy || (!text.trim() && pending.length === 0)}>
+                <button type="button" className="primary" onPointerDown={keepTyping} onMouseDown={keepTyping} onClick={submit} disabled={composerBusy || (!text.trim() && pending.length === 0)}>
                   {send.isPending ? "Sending…" : answering ? "Waiting…" : "Send"}
                 </button>
               </div>

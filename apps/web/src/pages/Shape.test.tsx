@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -720,6 +720,40 @@ describe("Shape on a phone", () => {
     expect(shell.classList.contains("keyboard-open")).toBe(true);
     act(() => box.blur());
     expect(shell.classList.contains("keyboard-open")).toBe(false);
+    shell.remove();
+  });
+
+  it("keeps the message box focused while Send is tapped, so the tap is not lost", async () => {
+    // Review finding on Task 8: a tap that blurs the message box brings the nav
+    // back and shrinks the chat before the tap ends, so Send moves away.
+    screenIs(true);
+    const shell = document.createElement("div");
+    shell.className = "shell";
+    document.body.appendChild(shell);
+    vi.mocked(api.post).mockResolvedValue({ message: { id: "m9" }, conversation: { title: "t" } });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/shape/c1"]}>
+          <Routes>
+            <Route path="/shape/:id" element={<ShapePage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+      { container: shell.appendChild(document.createElement("div")) },
+    );
+    const box = await screen.findByRole("textbox", { name: "Your message" });
+    act(() => box.focus());
+    fireEvent.change(box, { target: { value: "Hello" } });
+    const send = screen.getByRole("button", { name: "Send" });
+    // The default of the press (moving focus to the button) is prevented.
+    expect(fireEvent.pointerDown(send)).toBe(false);
+    expect(fireEvent.mouseDown(send)).toBe(false);
+    expect(fireEvent.mouseDown(screen.getByRole("button", { name: "Attach image" }))).toBe(false);
+    expect(document.activeElement).toBe(box);
+    expect(shell.classList.contains("keyboard-open")).toBe(true);
+    fireEvent.click(send);
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/shape/c1/messages", { text: "Hello", attachmentIds: [] }));
     shell.remove();
   });
 
