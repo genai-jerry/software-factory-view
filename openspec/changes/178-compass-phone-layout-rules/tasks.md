@@ -143,6 +143,7 @@ the chat as today.
 ## Task 8 — Shape and Investigate: typing with the keyboard open
 
 **Repo:** software-factory-view. **Depends on:** Task 7.
+**Status:** done (#187).
 
 In the same screens, when a person focuses the composer at 360px and the
 phone keyboard opens, the composer and the latest message stay visible. The

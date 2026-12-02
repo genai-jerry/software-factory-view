@@ -52,6 +52,23 @@ describe("styles.css screen sizes", () => {
   });
 });
 
+/* Task 8 of epic #178: typing in Shape with the phone keyboard open. */
+describe("styles.css chat with the keyboard open", () => {
+  it("makes the remove-image button a 44 by 44 target with a small circle drawn behind it", () => {
+    const rule = css.match(/\.shape-thumb button \{([^}]*)\}/)?.[1] ?? "";
+    expect(rule).toMatch(/width: var\(--target\)/);
+    expect(rule).toMatch(/height: var\(--target\)/);
+    expect(rule).toMatch(/background: transparent/);
+    expect(css).toMatch(/\.shape-thumb button::before \{[^}]*inset: 12px/);
+  });
+
+  it("sizes the phone chat to the visible height and hides the nav while typing", () => {
+    expect(css).toMatch(/\.shape-chat \{[^}]*display: flex; flex-direction: column;[^}]*var\(--vv-h, 100dvh\) - var\(--chat-top, 0px\)/);
+    expect(css).toMatch(/\.shape-chat > \.shape-messages \{[^}]*flex: 1 1 auto;[^}]*max-height: none/);
+    expect(css).toMatch(/\.shell\.keyboard-open \.bottom-nav \{ display: none; \}/);
+  });
+});
+
 /*
  * Design D3 (epic #178, Task 3): every sticky bar sits on the bottom nav's one
  * height, never on a guess, so a bar and the nav cannot overlap.

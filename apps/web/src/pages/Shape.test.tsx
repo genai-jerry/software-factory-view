@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -179,6 +179,22 @@ describe("ShapePage", () => {
     const calls = vi.mocked(api.post).mock.calls.map((c) => c[0]);
     expect(calls.indexOf("/api/shape/c1/attachments")).toBeLessThan(calls.indexOf("/api/shape/c1/messages"));
     expect(vi.mocked(api.post).mock.calls.find((c) => c[0] === "/api/shape/c1/attachments")?.[1]).toMatchObject({ name: "shot.png", mime: "image/png", dataB64: expect.any(String) });
+  });
+
+  /* Spec scenario "Removing an attached image" (epic #178, Task 8): the
+     remove button is the `.shape-thumb button` that styles.test.ts proves is
+     a 44 by 44 target, and pressing it removes the image. */
+  it("shows a remove button on an attached image, inside the 44 by 44 rule, that removes it", async () => {
+    renderAt("/shape/c1");
+    await screen.findByText("Here is the page with the panel.");
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
+    await userEvent.upload(screen.getByLabelText("Attach images"), file);
+    expect(await screen.findByAltText("shot.png")).toBeInTheDocument();
+    const remove = screen.getByRole("button", { name: "Remove shot.png" });
+    expect(remove.tagName).toBe("BUTTON");
+    expect(remove.parentElement?.classList.contains("shape-thumb")).toBe(true);
+    await userEvent.click(remove);
+    await waitFor(() => expect(screen.queryByAltText("shot.png")).not.toBeInTheDocument());
   });
 
   it("keeps Enter as a new line and sends only on Send", async () => {
@@ -694,6 +710,128 @@ describe("Shape on a phone", () => {
     await userEvent.click(await within(sheet).findByRole("button", { name: "New idea" }));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/shape", { repoId: "r1" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Conversations" })).toBeNull());
+  });
+
+  it("hides the bottom nav while the composer has focus, and brings it back on blur", async () => {
+    // Spec scenario "Typing a message on a phone" (Task 8): the keyboard covers
+    // the nav's place, so the shell steps it aside while the person types.
+    screenIs(true);
+    const shell = document.createElement("div");
+    shell.className = "shell";
+    document.body.appendChild(shell);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/shape/c1"]}>
+          <Routes>
+            <Route path="/shape/:id" element={<ShapePage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+      { container: shell.appendChild(document.createElement("div")) },
+    );
+    const box = await screen.findByRole("textbox", { name: "Your message" });
+    expect(shell.classList.contains("keyboard-open")).toBe(false);
+    act(() => box.focus());
+    expect(shell.classList.contains("keyboard-open")).toBe(true);
+    act(() => box.blur());
+    expect(shell.classList.contains("keyboard-open")).toBe(false);
+    shell.remove();
+  });
+
+  it("keeps the message box focused while Send is tapped, so the tap is not lost", async () => {
+    // Review finding on Task 8: a tap that blurs the message box brings the nav
+    // back and shrinks the chat before the tap ends, so Send moves away.
+    screenIs(true);
+    const shell = document.createElement("div");
+    shell.className = "shell";
+    document.body.appendChild(shell);
+    vi.mocked(api.post).mockResolvedValue({ message: { id: "m9" }, conversation: { title: "t" } });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/shape/c1"]}>
+          <Routes>
+            <Route path="/shape/:id" element={<ShapePage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+      { container: shell.appendChild(document.createElement("div")) },
+    );
+    const box = await screen.findByRole("textbox", { name: "Your message" });
+    act(() => box.focus());
+    fireEvent.change(box, { target: { value: "Hello" } });
+    const send = screen.getByRole("button", { name: "Send" });
+    // The default of the press (moving focus to the button) is prevented.
+    expect(fireEvent.pointerDown(send)).toBe(false);
+    expect(fireEvent.mouseDown(send)).toBe(false);
+    expect(fireEvent.mouseDown(screen.getByRole("button", { name: "Attach image" }))).toBe(false);
+    expect(document.activeElement).toBe(box);
+    expect(shell.classList.contains("keyboard-open")).toBe(true);
+    fireEvent.click(send);
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/shape/c1/messages", { text: "Hello", attachmentIds: [] }));
+    shell.remove();
+  });
+
+  it("scrolls only the message list to the latest message while typing, never the page", async () => {
+    // Review finding on Task 8: scrolling the page to the list's end pushed
+    // the composer below the screen, under the keyboard.
+    screenIs(true);
+    const shell = document.createElement("div");
+    shell.className = "shell";
+    document.body.appendChild(shell);
+    const calls: unknown[] = [];
+    const before = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element, arg?: boolean | ScrollIntoViewOptions) {
+      calls.push(arg);
+    };
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/shape/c1"]}>
+            <Routes>
+              <Route path="/shape/:id" element={<ShapePage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+        { container: shell.appendChild(document.createElement("div")) },
+      );
+      const box = await screen.findByRole("textbox", { name: "Your message" });
+      const list = document.querySelector(".shape-messages") as HTMLElement;
+      Object.defineProperty(list, "scrollHeight", { configurable: true, value: 900 });
+      act(() => box.focus());
+      expect(shell.classList.contains("keyboard-open")).toBe(true);
+      expect(list.scrollTop).toBe(900);
+      // The chat moves to the top of the screen; nothing aligns to the page's end.
+      expect(calls).toContainEqual({ block: "start" });
+      expect(calls).not.toContainEqual({ block: "end" });
+    } finally {
+      Element.prototype.scrollIntoView = before;
+      shell.remove();
+    }
+  });
+
+  it("leaves the nav alone on tablet and desktop when the composer has focus", async () => {
+    screenIs(false);
+    const shell = document.createElement("div");
+    shell.className = "shell";
+    document.body.appendChild(shell);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/shape/c1"]}>
+          <Routes>
+            <Route path="/shape/:id" element={<ShapePage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+      { container: shell.appendChild(document.createElement("div")) },
+    );
+    const box = await screen.findByRole("textbox", { name: "Your message" });
+    act(() => box.focus());
+    expect(shell.classList.contains("keyboard-open")).toBe(false);
+    shell.remove();
   });
 
   it("keeps the list in the page on tablet and desktop, with no Conversations button", async () => {

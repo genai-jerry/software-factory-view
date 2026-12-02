@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ApiError, api } from "../api.js";
 import { Diagram } from "../components/Diagram.js";
 import { RepoChip } from "../components/RepoChip.js";
 import { Sheet } from "../components/Sheet.js";
 import { useFocus } from "../lib/filter.js";
-import { useIsPhone } from "../lib/screens.js";
+import { useIsPhone, useVisibleHeight } from "../lib/screens.js";
 import { splitOpenSpec } from "../lib/openspec.js";
 import { downloadSpecPdf } from "../lib/spec-pdf.js";
 import type { BoardCard, ShapeConversation, ShapeConversationSummary, ShapeMessage } from "../types.js";
@@ -446,9 +446,51 @@ function Conversation({ id }: { id: string }) {
 
   const count = q.data?.messages?.length ?? 0;
   const answering = (q.data?.messages ?? []).some((m) => m.status === "pending");
+  // Typing on a phone (epic #178, design D7): the chat is sized to the screen
+  // the keyboard leaves free, so the composer and the latest message stay in
+  // view. styles.css does the sizing from --vv-h and --chat-top.
+  const phone = useIsPhone();
+  const messagesRef = useRef<HTMLDivElement>(null);
+  // Show the latest message. On a phone only the message list scrolls: the
+  // chat is already sized to the screen, and scrolling the page to the list's
+  // end would push the composer below the screen, under the keyboard.
+  const showLatest = () => {
+    const list = messagesRef.current;
+    if (phone && list) list.scrollTop = list.scrollHeight;
+    else endRef.current?.scrollIntoView?.({ block: "end" });
+  };
+  useEffect(() => showLatest(), [count, send.isPending, answering]);
+  const visible = useVisibleHeight();
+  const chatRef = useRef<HTMLElement>(null);
+  const [typing, setTyping] = useState(false);
+  const keyboardOpen = phone && typing;
+  // Where the chat starts on the page. The header and banners above it change
+  // height as the conversation moves on, so it is measured after each render.
+  useLayoutEffect(() => {
+    const chat = chatRef.current;
+    if (!chat || !phone || keyboardOpen) return;
+    const top = `${Math.max(0, Math.round(chat.getBoundingClientRect().top + window.scrollY))}px`;
+    if (chat.style.getPropertyValue("--chat-top") !== top) chat.style.setProperty("--chat-top", top);
+  });
+  // While the composer has focus the bottom nav steps aside (the keyboard
+  // covers its place), and the chat moves to the top of the screen with the
+  // latest message in view — again each time the keyboard changes the height.
   useEffect(() => {
-    endRef.current?.scrollIntoView?.({ block: "end" });
-  }, [count, send.isPending, answering]);
+    const shell = chatRef.current?.closest(".shell");
+    if (!keyboardOpen || !shell) return;
+    shell.classList.add("keyboard-open");
+    return () => shell.classList.remove("keyboard-open");
+  }, [keyboardOpen]);
+  // A tap on a composer button would move focus off the message box as the
+  // finger goes down: the nav comes back and the chat shrinks before the tap
+  // ends, so the tap lands below the button and is lost. The buttons keep the
+  // focus where it is instead; the keyboard stays open, as in any chat app.
+  const keepTyping = (e: { preventDefault: () => void }) => e.preventDefault();
+  useEffect(() => {
+    if (!keyboardOpen) return;
+    chatRef.current?.scrollIntoView?.({ block: "start" });
+    showLatest();
+  }, [keyboardOpen, visible]);
 
   const addFiles = async (files: FileList | File[]) => {
     const picked: Pending[] = [];
@@ -590,8 +632,8 @@ function Conversation({ id }: { id: string }) {
       )}
 
       <div className={`shape-body${showSpec ? " with-spec" : ""}`}>
-        <section className="card shape-chat" aria-label="Conversation">
-          <div className="shape-messages">
+        <section ref={chatRef} className="card shape-chat" aria-label="Conversation">
+          <div ref={messagesRef} className="shape-messages">
             {messages.length === 0 && (
               <div className="shape-start">
                 <p className="muted">
@@ -674,7 +716,7 @@ function Conversation({ id }: { id: string }) {
                   {pending.map((p) => (
                     <span key={p.key} className="shape-thumb">
                       <img src={p.dataUrl} alt={p.name} />
-                      <button type="button" aria-label={`Remove ${p.name}`} onClick={() => setPending((l) => l.filter((x) => x.key !== p.key))}>
+                      <button type="button" aria-label={`Remove ${p.name}`} onPointerDown={keepTyping} onMouseDown={keepTyping} onClick={() => setPending((l) => l.filter((x) => x.key !== p.key))}>
                         ×
                       </button>
                     </span>
@@ -687,6 +729,8 @@ function Conversation({ id }: { id: string }) {
                 value={text}
                 placeholder={answering ? "Waiting for the answer…" : copy.placeholder}
                 onChange={(e) => setText(e.target.value)}
+                onFocus={() => setTyping(true)}
+                onBlur={() => setTyping(false)}
                 onPaste={onPaste}
                 onDrop={onDrop}
                 onDragOver={(e) => e.preventDefault()}
@@ -705,10 +749,10 @@ function Conversation({ id }: { id: string }) {
                     e.target.value = "";
                   }}
                 />
-                <button type="button" className="secondary" onClick={() => fileRef.current?.click()} disabled={composerBusy}>
+                <button type="button" className="secondary" onPointerDown={keepTyping} onMouseDown={keepTyping} onClick={() => fileRef.current?.click()} disabled={composerBusy}>
                   Attach image
                 </button>
-                <button type="button" className="primary" onClick={submit} disabled={composerBusy || (!text.trim() && pending.length === 0)}>
+                <button type="button" className="primary" onPointerDown={keepTyping} onMouseDown={keepTyping} onClick={submit} disabled={composerBusy || (!text.trim() && pending.length === 0)}>
                   {send.isPending ? "Sending…" : answering ? "Waiting…" : "Send"}
                 </button>
               </div>
