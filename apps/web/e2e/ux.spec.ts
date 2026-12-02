@@ -225,3 +225,67 @@ test.describe("phone jobs 360px", () => {
     await noPagePan(page);
   });
 });
+
+// Epic 178, task 5: the remaining screens fit a phone. Each screen carries the
+// long, unbroken values (server URLs, model ids, paths, logs) that used to
+// push the page wider than 360px; they must wrap or scroll in their own box.
+// The shell clips its main column, so a too-wide child can be cut off without
+// panning the page. List every element that sticks out past the screen's right
+// edge, unless it sits inside a box that scrolls sideways on its own.
+async function nothingCutOff(page: Page) {
+  const out = await page.evaluate(() => {
+    const vw = document.documentElement.clientWidth;
+    const found: string[] = [];
+    for (const el of Array.from(document.querySelectorAll("body *"))) {
+      const rc = el.getBoundingClientRect();
+      if (rc.width === 0 || rc.right <= vw + 1) continue;
+      let a = el.parentElement;
+      let scrolls = false;
+      while (a) {
+        const ox = getComputedStyle(a).overflowX;
+        if ((ox === "auto" || ox === "scroll") && a.scrollWidth > a.clientWidth) {
+          scrolls = true;
+          break;
+        }
+        a = a.parentElement;
+      }
+      if (!scrolls) found.push(`${el.tagName.toLowerCase()}.${String(el.className)} right=${Math.round(rc.right)}`);
+    }
+    return found;
+  });
+  expect(out).toEqual([]);
+}
+
+test.describe("remaining screens at 360px", () => {
+  test.use({ viewport: { width: 360, height: 800 } });
+
+  test("Tools: a long server URL and error wrap, the page does not pan", async ({ page }) => {
+    await page.goto("/e2e.html?screen=tools");
+    await expect(page.getByRole("heading", { name: "Tools" })).toBeVisible();
+    await expect(page.getByText("mcp.example.invalid", { exact: false }).first()).toBeVisible();
+    await noPagePan(page);
+    await nothingCutOff(page);
+  });
+
+  test("Models: a long model id in its slot, the page does not pan", async ({ page }) => {
+    await page.goto("/e2e.html?screen=models");
+    await expect(page.getByRole("heading", { name: "Models" })).toBeVisible();
+    await expect(page.getByText("Build", { exact: true }).first()).toBeVisible();
+    await noPagePan(page);
+    await nothingCutOff(page);
+  });
+
+  test("Run page: events, facts and the open log do not pan", async ({ page }) => {
+    await page.goto("/e2e.html?screen=run-page");
+    await expect(page.getByRole("heading", { name: "So far" })).toBeVisible();
+    await noPagePan(page);
+    await nothingCutOff(page);
+    await page.getByText("Full log, for engineers").click();
+    await expect(page.locator("pre.run-log")).toBeVisible();
+    await noPagePan(page);
+    await nothingCutOff(page);
+    // The log scrolls inside its own box rather than widening the page.
+    const box = await page.locator("pre.run-log").boundingBox();
+    expect(box && box.x + box.width).toBeLessThanOrEqual(361);
+  });
+});

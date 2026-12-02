@@ -48,6 +48,9 @@
   --target: 44px;
   /* The bottom nav's height, safe area excluded (design D3). Sticky bars sit on top of it. */
   --nav-h: 3.5rem;
+  /* How far a sticky bar sits from the bottom of the screen (design D3): 0 by
+     default, the bottom nav's full height inside the shell under 1024px. */
+  --bar-offset: 0px;
   --radius: 4px;
   --font: "IBM Plex Sans", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -887,6 +890,11 @@ ol.run-events time {
 .focus-controls select { width: auto; max-width: 100%; min-height: var(--target); }
 
 .shell-body { display: flex; flex: 1; min-width: 0; }
+/* Under 1024px the bottom nav shows, so every sticky bar in the shell stacks on
+   top of it (epic 178, design D3). Pages outside the shell keep 0. */
+@media (max-width: 1023px) {
+  .shell { --bar-offset: calc(var(--nav-h) + var(--safe-bottom)); }
+}
 .sidenav { display: none; }
 .sidenav-foot { margin-top: auto; display: grid; gap: 0.25rem; }
 .sidenav-more { display: grid; gap: 2px; margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--border); }
@@ -1045,7 +1053,8 @@ ol.run-events time {
   border-top: 1px solid var(--border);
   z-index: 5;
 }
-.shell .action-bar { bottom: calc(3.2rem + var(--safe-bottom)); }
+/* Inside the shell the bar sits on the nav, which already carries the safe area. */
+.shell .action-bar { bottom: var(--bar-offset); padding-bottom: 0.75rem; }
 
 .github-link {
   display: inline-flex;
@@ -1129,7 +1138,7 @@ ol.run-events time {
 
 .thread-composer {
   position: sticky;
-  bottom: 0;
+  bottom: var(--bar-offset);
   background: var(--bg-panel);
   padding-top: 0.5rem;
 }
@@ -1174,9 +1183,12 @@ ol.run-events time {
 
 .settings-save {
   position: sticky;
-  bottom: calc(3.2rem + var(--safe-bottom));
-  background: var(--bg);
+  bottom: var(--bar-offset);
+  margin-top: 0.6rem;
   padding: 0.75rem 0;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  z-index: 5;
 }
 
 .home-body .primary,
@@ -1211,8 +1223,6 @@ ol.run-events time {
   }
   .bottom-nav { display: none; }
   .main { padding: 1.5rem 2rem; }
-  .shell .action-bar,
-  .settings-save { bottom: 0; }
   .focus-clear { min-height: var(--target); padding: 0 0.5rem; }
 }
 
@@ -1793,3 +1803,40 @@ a.wi-stage:hover { text-decoration: underline; }
 /* A status chip that opens the live run behind it. */
 a.chip-link { text-decoration: none; cursor: pointer; }
 a.chip-link:hover { text-decoration: underline; }
+
+/* ---- The remaining screens on a phone (epic 178, task 5; design "Task 5") ----
+   Wide content wraps or scrolls inside its own box (.scroll-x, .wrap-anywhere
+   above), so no screen scrolls the page sideways at 360px. */
+
+/* Run page: the log scrolls inside itself; the run's facts stack on phones. */
+.run-page pre.run-log { max-width: 100%; }
+.run-sofar li > span:first-child { min-width: 0; }
+ol.run-events li > span { min-width: 0; }
+
+/* Issue peek: its rows, as classes rather than inline styles. */
+.peek-badges { margin: 0 0 0.5rem; }
+.peek-sentence { margin-top: 0.75rem; }
+.peek-next { margin-top: 0.25rem; }
+.peek-block { margin-top: 0.75rem; }
+.peek-questions { margin: 0.25rem 0 0 1.25rem; padding: 0; }
+.peek-section { margin-top: 1rem; }
+.peek-heading { margin: 0 0 0.35rem; }
+.peek-pr { margin: 0 0 0.25rem; }
+.peek-deps { margin-bottom: 0.35rem; }
+.peek-reply { margin-top: 0.5rem; }
+
+/* Tools: the header-name and header-value inputs of a new tool. */
+.tool-header-row { gap: 0.35rem; }
+.tool-header-name { flex: 1 1 10rem; min-width: 0; }
+.tool-header-value { flex: 2 1 14rem; min-width: 0; font-family: var(--font-mono); }
+
+/* Models: each phase's chain of models wraps; a slot never outgrows the row. */
+.model-chain { gap: 0.5rem; margin-top: 0.3rem; }
+.model-slot { flex: 1 1 12rem; min-width: 0; max-width: 100%; }
+.model-steps-toggle { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+
+@media (max-width: 767px) {
+  .run-fields > div { grid-template-columns: minmax(0, 1fr); gap: 0.1rem; }
+  .tool-header-name, .tool-header-value { flex-basis: 100%; }
+  .model-slot { flex-basis: 100%; }
+}

@@ -81,6 +81,7 @@ every width under 1024px, not just at 360px.
 ## Task 3 — Action bars and save bars sit above the nav
 
 **Repo:** software-factory-view. **Depends on:** Task 2.
+**Status:** done (#182).
 
 Every sticky bar — the action bar on gate screens (`ActionBar`), the halt
 bar, the update bar, and the save bar in Settings — sits fully above the
@@ -105,6 +106,7 @@ checked*.
 ## Task 5 — The remaining screens fit a phone screen
 
 **Repo:** software-factory-view. **Depends on:** Task 1.
+**Status:** done (#184).
 
 At 360px wide, every other screen fits: the epic workspace
 (`EpicWorkspace.tsx`), Tools, Models, Environments, the run page
