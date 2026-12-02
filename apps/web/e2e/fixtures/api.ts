@@ -40,6 +40,8 @@ export const IDS = {
   org: "org-1",
   estate: "e1",
   epic: "epic-9",
+  /** An epic waiting at design approval (G2), so its gate tab shows the Approve bar. */
+  gateEpic: "epic-4",
   task: "task-10",
   run: "run-1",
   shape: "shape-1",
@@ -283,6 +285,23 @@ const workspace: EpicWorkspace = {
   orchestrator: { engine: "software-factory", githubActionsEnabled: false, canStart: true },
 };
 
+/** The same shape, for an epic at design approval (G2) that this person may approve. */
+const gateWorkspace: EpicWorkspace = {
+  ...workspace,
+  epic: {
+    ...workspace.epic,
+    id: IDS.gateEpic,
+    number: 4,
+    title: "Intake flow",
+    state: "factory:design-ready",
+    labels: ["factory:design-ready"],
+    status: null,
+    nextStep: { ...nextStepFactory, who: "you — a design approver", how: "Read the design, then approve it.", waitsOnPerson: true },
+  },
+  gate: { gate: "design", label: "G2", amApprover: true, approvers: ["tester"] },
+  tasks: [],
+};
+
 /** A task's own page: the workspace API answers a task id with the task's view. */
 const taskWorkspace: EpicWorkspace = {
   ...workspace,
@@ -314,6 +333,22 @@ const gate: GatePanelData = {
   changedSinceLastView: false,
   lastViewedSha: "abc1234",
   openQuestions: [],
+};
+
+/** G2 is approved by a comment, and this person is on its list: the Decide card and its Approve bar show. */
+const designGate: GatePanelData = {
+  ...gate,
+  state: "factory:design-ready",
+  commentApprovable: true,
+  artifacts: [
+    {
+      path: "openspec/changes/4-intake-flow/design.md",
+      kind: "design",
+      sha: "def5678",
+      mergedSha: null,
+      html: "<h1>Design</h1><p>File the issue, then wait for a person at G1.</p>",
+    },
+  ],
 };
 
 const tree: EpicTree = {
@@ -746,6 +781,11 @@ export const answers: Record<string, unknown> = {
   [`/api/epics/${IDS.epic}/decisions`]: { decisions: [] },
   [`/api/epics/${IDS.epic}/artifact`]: artifact,
   [`/api/epics/${IDS.epic}/qa`]: { conversations: [], enabled: true, via: "claude", budget: null },
+  [`/api/epics/${IDS.gateEpic}`]: gateWorkspace,
+  [`/api/epics/${IDS.gateEpic}/gate`]: designGate,
+  [`/api/epics/${IDS.gateEpic}/qa`]: { conversations: [], enabled: true, via: "claude", budget: null },
+  [`/api/epics/${IDS.gateEpic}/timeline`]: { events: [] },
+  [`/api/epics/${IDS.gateEpic}/decisions`]: { decisions: [] },
   [`/api/epics/${IDS.task}`]: taskWorkspace,
   [`/api/epics/${IDS.task}/qa`]: { conversations: [], enabled: true, via: "claude", budget: null },
   [`/api/epics/${IDS.task}/timeline`]: { events: [] },

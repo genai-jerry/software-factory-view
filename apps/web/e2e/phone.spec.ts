@@ -182,13 +182,23 @@ test.describe("the shell on a phone", () => {
     expect(overlaps(barBox, navBox), "the Settings save bar covers the nav").toBe(false);
   });
 
-  test("an action bar on an epic sits above the nav", async ({ page }) => {
-    await open(page, `/epics/${IDS.epic}`, "Payment reminders");
-    const bars = page.locator(".action-bar");
-    const navBox = (await page.locator("nav.bottom-nav").boundingBox())!;
+  test("an action bar on a gate screen sits above the nav", async ({ page }) => {
+    // The design approval (G2) gate tab, where this person may approve: the
+    // Approve bar is there, so the check cannot pass by finding no bar.
+    await open(page, `/epics/${IDS.gateEpic}?tab=gate`, "Approve");
+    const bars = page.locator(".action-bar").filter({ visible: true });
+    await expect(bars).not.toHaveCount(0);
+    const nav = page.locator("nav.bottom-nav");
+    const navHeight = (await nav.boundingBox())!.height;
     for (const bar of await bars.all()) {
-      if (!(await bar.isVisible())) continue;
-      expect(overlaps((await bar.boundingBox())!, navBox), "an action bar covers the nav").toBe(false);
+      // Where the bar stops when it sticks (design D3): on top of the nav,
+      // never under it. This holds even where the bar's card is too short for
+      // it to stick on this screen, so a bar moved back to bottom: 0 fails here.
+      const stickAt = await bar.evaluate((el) => parseFloat(getComputedStyle(el).bottom));
+      expect(stickAt, "an action bar sticks under the nav").toBeGreaterThanOrEqual(navHeight - 1);
+      // And on screen, with its card in view, it does not overlap the nav.
+      await bar.evaluate((el) => el.parentElement!.scrollIntoView({ block: "start" }));
+      expect(overlaps((await bar.boundingBox())!, (await nav.boundingBox())!), "an action bar covers the nav").toBe(false);
     }
   });
 
