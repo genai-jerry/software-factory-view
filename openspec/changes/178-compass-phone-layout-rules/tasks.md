@@ -68,6 +68,7 @@ today is fixed by its own task below.
 ## Task 2 — The one-row bottom nav, with Activity in More
 
 **Repo:** software-factory-view. **Depends on:** Task 1.
+**Status:** done (#181).
 
 On screens narrower than 1024px the bottom nav shows exactly five items in
 one row: Work, Decisions, Shape, Investigate, More. Activity moves into the
@@ -91,6 +92,7 @@ these bars stack on, which is why this waits for it.
 ## Task 4 — Settings and Onboarding fit a phone screen
 
 **Repo:** software-factory-view. **Depends on:** Task 1.
+**Status:** done (#183).
 
 At 360px wide, Settings (`apps/web/src/pages/Settings.tsx`) and Onboarding
 (`Onboarding.tsx`) fit the screen: rows wrap instead of being cut off, and
@@ -103,6 +105,7 @@ checked*.
 ## Task 5 — The remaining screens fit a phone screen
 
 **Repo:** software-factory-view. **Depends on:** Task 1.
+**Status:** done (#184).
 
 At 360px wide, every other screen fits: the epic workspace
 (`EpicWorkspace.tsx`), Tools, Models, Environments, the run page
@@ -115,6 +118,7 @@ Task 1 rules. No screen scrolls the page sideways.
 ## Task 6 — The runs list and other popovers open as sheets
 
 **Repo:** software-factory-view. **Depends on:** Task 1.
+**Status:** done (#185).
 
 On phones, the runs list opened from the header (`RunsBadge.tsx`) opens as a
 sheet that stays fully on screen, using the existing `Sheet` component.
@@ -126,6 +130,7 @@ leave the screen the same treatment.
 ## Task 7 — Shape and Investigate: the chat fills the phone screen
 
 **Repo:** software-factory-view. **Depends on:** Task 1.
+**Status:** done (#186).
 
 On phones, Shape and Investigate (`apps/web/src/pages/Shape.tsx`) show the
 chat full screen. The conversation list moves behind a "Conversations"

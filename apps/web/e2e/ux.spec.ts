@@ -81,6 +81,39 @@ test.describe("phone jobs 360px", () => {
     expect(results.violations, results.violations.map((v) => `${v.id}: ${v.help}`).join("\n")).toEqual([]);
   });
 
+  // Spec scenario "Nav on a phone" (epic 178, task 2): one row of five at
+  // every width under 1024px, and Activity reachable from More.
+  for (const width of [360, 600, 1023]) {
+    test(`bottom nav is one row of five at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto("/e2e.html?screen=shell");
+      const nav = page.locator("nav.bottom-nav");
+      await expect(nav).toBeVisible();
+      const items = await nav.evaluate((el) =>
+        Array.from(el.children).map((c) => {
+          const r = c.getBoundingClientRect();
+          return { text: (c.textContent ?? "").trim(), top: Math.round(r.top), height: r.height };
+        }),
+      );
+      expect(items.map((i) => i.text)).toEqual(["Work", "Decisions", "Shape", "Investigate", "More"]);
+      expect(new Set(items.map((i) => i.top)).size).toBe(1);
+      const navBox = (await nav.boundingBox())!;
+      expect(navBox.height).toBeLessThan(items[0]!.height * 2);
+    });
+  }
+
+  test("Activity opens from the More sheet", async ({ page }) => {
+    await page.goto("/e2e.html?screen=shell");
+    await page.locator("nav.bottom-nav").getByRole("button", { name: "More" }).click();
+    const sheet = page.getByRole("dialog", { name: "More" });
+    const activity = sheet.getByRole("link", { name: "Activity" });
+    await expect(activity).toHaveAttribute("href", "/activity");
+    await activity.click();
+    // The harness routes in memory, so the URL bar does not change; landing on
+    // a More page lights the More button instead.
+    await expect(page.locator("nav.bottom-nav").getByRole("button", { name: "More" })).toHaveClass(/\bactive\b/);
+  });
+
   test("More sheet closes on Escape", async ({ page }) => {
     await page.goto("/e2e.html?screen=shell");
     await page.getByRole("button", { name: "More" }).click();
@@ -190,5 +223,69 @@ test.describe("phone jobs 360px", () => {
     await expect(stubs).not.toHaveAttribute("open");
     await expect(page.getByRole("button", { name: "Reset factory…" })).toBeVisible();
     await noPagePan(page);
+  });
+});
+
+// Epic 178, task 5: the remaining screens fit a phone. Each screen carries the
+// long, unbroken values (server URLs, model ids, paths, logs) that used to
+// push the page wider than 360px; they must wrap or scroll in their own box.
+// The shell clips its main column, so a too-wide child can be cut off without
+// panning the page. List every element that sticks out past the screen's right
+// edge, unless it sits inside a box that scrolls sideways on its own.
+async function nothingCutOff(page: Page) {
+  const out = await page.evaluate(() => {
+    const vw = document.documentElement.clientWidth;
+    const found: string[] = [];
+    for (const el of Array.from(document.querySelectorAll("body *"))) {
+      const rc = el.getBoundingClientRect();
+      if (rc.width === 0 || rc.right <= vw + 1) continue;
+      let a = el.parentElement;
+      let scrolls = false;
+      while (a) {
+        const ox = getComputedStyle(a).overflowX;
+        if ((ox === "auto" || ox === "scroll") && a.scrollWidth > a.clientWidth) {
+          scrolls = true;
+          break;
+        }
+        a = a.parentElement;
+      }
+      if (!scrolls) found.push(`${el.tagName.toLowerCase()}.${String(el.className)} right=${Math.round(rc.right)}`);
+    }
+    return found;
+  });
+  expect(out).toEqual([]);
+}
+
+test.describe("remaining screens at 360px", () => {
+  test.use({ viewport: { width: 360, height: 800 } });
+
+  test("Tools: a long server URL and error wrap, the page does not pan", async ({ page }) => {
+    await page.goto("/e2e.html?screen=tools");
+    await expect(page.getByRole("heading", { name: "Tools" })).toBeVisible();
+    await expect(page.getByText("mcp.example.invalid", { exact: false }).first()).toBeVisible();
+    await noPagePan(page);
+    await nothingCutOff(page);
+  });
+
+  test("Models: a long model id in its slot, the page does not pan", async ({ page }) => {
+    await page.goto("/e2e.html?screen=models");
+    await expect(page.getByRole("heading", { name: "Models" })).toBeVisible();
+    await expect(page.getByText("Build", { exact: true }).first()).toBeVisible();
+    await noPagePan(page);
+    await nothingCutOff(page);
+  });
+
+  test("Run page: events, facts and the open log do not pan", async ({ page }) => {
+    await page.goto("/e2e.html?screen=run-page");
+    await expect(page.getByRole("heading", { name: "So far" })).toBeVisible();
+    await noPagePan(page);
+    await nothingCutOff(page);
+    await page.getByText("Full log, for engineers").click();
+    await expect(page.locator("pre.run-log")).toBeVisible();
+    await noPagePan(page);
+    await nothingCutOff(page);
+    // The log scrolls inside its own box rather than widening the page.
+    const box = await page.locator("pre.run-log").boundingBox();
+    expect(box && box.x + box.width).toBeLessThanOrEqual(361);
   });
 });
