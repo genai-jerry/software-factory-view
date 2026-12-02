@@ -42,6 +42,8 @@ export const ROUTES: PhoneRoute[] = [
   { path: "/shape/:id", url: `/shape/${IDS.shape}`, ready: "Customers in Sydney get reminders at 3am." },
   { path: "/investigate", url: "/investigate", ready: "Investigate a problem" },
   { path: "/investigate/:id", url: `/investigate/${IDS.investigate}`, ready: "Customers in Sydney get reminders at 3am." },
+  { path: "/planner", url: "/planner", ready: "Reminders go out at 3am for customers in Sydney" },
+  { path: "/planner/:id", url: `/planner/${IDS.plannerItem}`, ready: /Seen again on Tuesday/ },
   { path: "/settings", url: "/settings", ready: "Ingestion log" },
   { path: "/setup", url: "/setup", ready: "Ingestion log" },
 ];

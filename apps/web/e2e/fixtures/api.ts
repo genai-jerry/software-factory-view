@@ -25,6 +25,9 @@ import type {
   MyWork,
   OnboardingState,
   OrgSettings,
+  PlannerComment,
+  PlannerItem,
+  PlannerList,
   PastRunItem,
   ProjectsData,
   RunningItem,
@@ -47,6 +50,7 @@ export const IDS = {
   shape: "shape-1",
   investigate: "inv-1",
   thread: "thread-1",
+  plannerItem: "pi-1",
 } as const;
 
 export const LONG_REPO = "acme/a-really-long-repository-name-that-will-not-fit-on-a-phone";
@@ -738,6 +742,61 @@ const availableModels = {
   listedAt: when,
 };
 
+function plannerItem(over: Partial<PlannerItem> & { id: string; title: string }): PlannerItem {
+  return {
+    orgId: IDS.org,
+    projectId: "p1",
+    projectName: "A project with a fairly long name for a phone",
+    area: "Reminders and notifications for customers in every time zone",
+    kind: "bug",
+    priority: "high",
+    status: "new",
+    reportedBy: "a-person-with-a-long-github-login",
+    reportedOn: "2026-11-16",
+    sheetNumber: "21",
+    conversation: null,
+    issue: null,
+    commentCount: 1,
+    createdAt: when,
+    updatedAt: when,
+    ...over,
+  };
+}
+
+const plannerItems: PlannerItem[] = [
+  plannerItem({ id: IDS.plannerItem, title: "Reminders go out at 3am for customers in Sydney" }),
+  plannerItem({
+    id: "pi-2",
+    title: "Which reminders count as sent when the email bounced?",
+    kind: "query",
+    priority: "low",
+    status: "in_progress",
+    issue: { url: `https://github.com/${LONG_REPO}/issues/9`, number: 9, repo: LONG_REPO },
+  }),
+  plannerItem({ id: "pi-3", title: "A dark theme for the reminders page", kind: "idea", priority: "medium", projectId: null, projectName: null, area: "" }),
+];
+
+const plannerList: PlannerList = {
+  orgs: [{ id: IDS.org, role: "admin" }],
+  groups: [
+    { projectId: "p1", projectName: "A project with a fairly long name for a phone", areas: [{ area: plannerItems[0]!.area, items: plannerItems.slice(0, 2) }] },
+    { projectId: null, projectName: null, areas: [{ area: "", items: plannerItems.slice(2) }] },
+  ],
+};
+
+const plannerComments: PlannerComment[] = [
+  {
+    id: "pc-1",
+    entry: "comment",
+    authorKind: "person",
+    author: "tester",
+    body: `Seen again on Tuesday; see ${LONG_URL}`,
+    fromStatus: null,
+    toStatus: null,
+    createdAt: when,
+  },
+];
+
 /** Every recorded answer, by path (and, where it matters, query). */
 export const answers: Record<string, unknown> = {
   "/api/me": me,
@@ -792,6 +851,8 @@ export const answers: Record<string, unknown> = {
   [`/api/epics/${IDS.task}/decisions`]: { decisions: [] },
   [`/api/threads/${IDS.thread}`]: thread,
   "/api/work/targets": targets,
+  "/api/planner": plannerList,
+  [`/api/planner/${IDS.plannerItem}`]: { item: plannerItems[0], comments: plannerComments, role: "admin" },
   "/api/activity": {
     lines: [
       { at: when, who: "tester", person: true, text: "approved the design (G2)", stage: "factory:design-approved", repo: LONG_REPO, epicId: IDS.epic },

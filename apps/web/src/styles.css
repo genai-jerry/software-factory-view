@@ -1831,7 +1831,8 @@ a.chip-link:hover { text-decoration: underline; }
 .planner-meta { display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; align-items: baseline; font-size: 0.85rem; color: var(--text-dim); }
 .planner-meta .chip { margin: 0; }
 .planner-priority-urgent { border-color: var(--red); color: var(--red); }
-.planner-priority-high { border-color: var(--amber); color: var(--amber); }
+/* The text takes the warn pair's ink: bare amber is below the contrast floor on the light theme. */
+.planner-priority-high { border-color: var(--amber); color: var(--warn-fg); }
 .planner-status-closed { opacity: 0.75; }
 .planner-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.35rem 0.75rem; margin: 0 0 1rem; }
 .planner-fields dt { color: var(--text-dim); }
