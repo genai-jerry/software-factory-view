@@ -81,6 +81,7 @@ every width under 1024px, not just at 360px.
 ## Task 3 — Action bars and save bars sit above the nav
 
 **Repo:** software-factory-view. **Depends on:** Task 2.
+**Status:** done (#182).
 
 Every sticky bar — the action bar on gate screens (`ActionBar`), the halt
 bar, the update bar, and the save bar in Settings — sits fully above the
