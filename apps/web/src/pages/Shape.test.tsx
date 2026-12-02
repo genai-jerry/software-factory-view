@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -694,6 +694,55 @@ describe("Shape on a phone", () => {
     await userEvent.click(await within(sheet).findByRole("button", { name: "New idea" }));
     await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/shape", { repoId: "r1" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Conversations" })).toBeNull());
+  });
+
+  it("hides the bottom nav while the composer has focus, and brings it back on blur", async () => {
+    // Spec scenario "Typing a message on a phone" (Task 8): the keyboard covers
+    // the nav's place, so the shell steps it aside while the person types.
+    screenIs(true);
+    const shell = document.createElement("div");
+    shell.className = "shell";
+    document.body.appendChild(shell);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/shape/c1"]}>
+          <Routes>
+            <Route path="/shape/:id" element={<ShapePage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+      { container: shell.appendChild(document.createElement("div")) },
+    );
+    const box = await screen.findByRole("textbox", { name: "Your message" });
+    expect(shell.classList.contains("keyboard-open")).toBe(false);
+    act(() => box.focus());
+    expect(shell.classList.contains("keyboard-open")).toBe(true);
+    act(() => box.blur());
+    expect(shell.classList.contains("keyboard-open")).toBe(false);
+    shell.remove();
+  });
+
+  it("leaves the nav alone on tablet and desktop when the composer has focus", async () => {
+    screenIs(false);
+    const shell = document.createElement("div");
+    shell.className = "shell";
+    document.body.appendChild(shell);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/shape/c1"]}>
+          <Routes>
+            <Route path="/shape/:id" element={<ShapePage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+      { container: shell.appendChild(document.createElement("div")) },
+    );
+    const box = await screen.findByRole("textbox", { name: "Your message" });
+    act(() => box.focus());
+    expect(shell.classList.contains("keyboard-open")).toBe(false);
+    shell.remove();
   });
 
   it("keeps the list in the page on tablet and desktop, with no Conversations button", async () => {

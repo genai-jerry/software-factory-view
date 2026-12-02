@@ -1540,7 +1540,21 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
 .shape-thumbs { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.5rem; }
 .shape-thumb { position: relative; display: inline-block; }
 .shape-thumb img { max-height: 96px; max-width: 160px; border: 1px solid var(--border); border-radius: 6px; display: block; }
-.shape-thumb button { position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; border-radius: 50%; padding: 0; line-height: 1; font-size: 0.8rem; }
+/* The remove-image button (epic #178, Task 8): a 44 by 44 target at every
+   width, so a thumb can hit it, with the visible 20px circle drawn by
+   ::before so it looks as small as before. The circle sits behind the ×. */
+.shape-thumb button {
+  position: absolute; top: -12px; right: -12px; z-index: 0;
+  width: var(--target); height: var(--target); min-width: var(--target); min-height: var(--target);
+  display: flex; align-items: center; justify-content: center;
+  padding: 0; border: 0; border-radius: 50%; background: transparent;
+  line-height: 1; font-size: 0.8rem;
+}
+.shape-thumb button::before {
+  content: ""; position: absolute; inset: 12px; z-index: -1;
+  border-radius: 50%; background: var(--bg-raised); border: 1px solid var(--border);
+}
+.shape-thumb button:hover::before { border-color: var(--accent); }
 .shape-mock { margin: 0.75rem 0 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .shape-mock figcaption { padding: 0.35rem 0.6rem; background: var(--bg-hover, var(--accent-soft)); border-bottom: 1px solid var(--border); font-size: 0.85rem; justify-content: space-between; }
 .shape-toggle button { border: 1px solid var(--border); background: transparent; padding: 0.1rem 0.5rem; font-size: 0.8rem; cursor: pointer; }
@@ -1578,6 +1592,23 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
 @media (max-width: 767px) {
   .shape-main, .shape-conv, .shape-chat { min-width: 0; width: 100%; }
   .sheet .shape-list h2 { display: none; }
+  /* Typing with the keyboard open (epic #178, D7). The chat is a column as
+     tall as the screen the keyboard leaves free (--vv-h, from
+     useVisibleHeight) below its own top (--chat-top, measured by Shape.tsx)
+     and above the bottom nav. The messages scroll inside it and the composer
+     is its last row, so the composer is always on screen. */
+  .shape-chat {
+    display: flex; flex-direction: column;
+    height: max(18rem, calc(var(--vv-h, 100dvh) - var(--chat-top, 0px) - var(--nav-h) - var(--safe-bottom)));
+  }
+  .shape-chat > * { flex: none; }
+  .shape-chat > .shape-messages { flex: 1 1 auto; min-height: 0; max-height: none; }
+  /* While the composer has focus the keyboard covers the nav's place, and on
+     iPhone the nav would sit between the keyboard and the composer: hide it,
+     and let the chat take the whole free height (Shape.tsx scrolls it to the
+     top of the screen). */
+  .shell.keyboard-open .bottom-nav { display: none; }
+  .shell.keyboard-open .shape-chat { height: var(--vv-h, 100dvh); }
 }
 .shape-start-pick { display: flex; gap: 0.4rem; margin: 0.25rem 0 0.5rem; }
 .shape-start-pick label { flex: 1; display: flex; align-items: center; gap: 0.35rem; padding: 0.3rem 0.5rem; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; font-size: 0.9rem; }

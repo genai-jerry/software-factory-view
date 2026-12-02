@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ApiError, api } from "../api.js";
 import { Diagram } from "../components/Diagram.js";
 import { RepoChip } from "../components/RepoChip.js";
 import { Sheet } from "../components/Sheet.js";
 import { useFocus } from "../lib/filter.js";
-import { useIsPhone } from "../lib/screens.js";
+import { useIsPhone, useVisibleHeight } from "../lib/screens.js";
 import { splitOpenSpec } from "../lib/openspec.js";
 import { downloadSpecPdf } from "../lib/spec-pdf.js";
 import type { BoardCard, ShapeConversation, ShapeConversationSummary, ShapeMessage } from "../types.js";
@@ -450,6 +450,37 @@ function Conversation({ id }: { id: string }) {
     endRef.current?.scrollIntoView?.({ block: "end" });
   }, [count, send.isPending, answering]);
 
+  // Typing on a phone (epic #178, design D7): the chat is sized to the screen
+  // the keyboard leaves free, so the composer and the latest message stay in
+  // view. styles.css does the sizing from --vv-h and --chat-top.
+  const phone = useIsPhone();
+  const visible = useVisibleHeight();
+  const chatRef = useRef<HTMLElement>(null);
+  const [typing, setTyping] = useState(false);
+  const keyboardOpen = phone && typing;
+  // Where the chat starts on the page. The header and banners above it change
+  // height as the conversation moves on, so it is measured after each render.
+  useLayoutEffect(() => {
+    const chat = chatRef.current;
+    if (!chat || !phone || keyboardOpen) return;
+    const top = `${Math.max(0, Math.round(chat.getBoundingClientRect().top + window.scrollY))}px`;
+    if (chat.style.getPropertyValue("--chat-top") !== top) chat.style.setProperty("--chat-top", top);
+  });
+  // While the composer has focus the bottom nav steps aside (the keyboard
+  // covers its place), and the chat moves to the top of the screen with the
+  // latest message in view — again each time the keyboard changes the height.
+  useEffect(() => {
+    const shell = chatRef.current?.closest(".shell");
+    if (!keyboardOpen || !shell) return;
+    shell.classList.add("keyboard-open");
+    return () => shell.classList.remove("keyboard-open");
+  }, [keyboardOpen]);
+  useEffect(() => {
+    if (!keyboardOpen) return;
+    chatRef.current?.scrollIntoView?.({ block: "start" });
+    endRef.current?.scrollIntoView?.({ block: "end" });
+  }, [keyboardOpen, visible]);
+
   const addFiles = async (files: FileList | File[]) => {
     const picked: Pending[] = [];
     for (const f of Array.from(files)) {
@@ -590,7 +621,7 @@ function Conversation({ id }: { id: string }) {
       )}
 
       <div className={`shape-body${showSpec ? " with-spec" : ""}`}>
-        <section className="card shape-chat" aria-label="Conversation">
+        <section ref={chatRef} className="card shape-chat" aria-label="Conversation">
           <div className="shape-messages">
             {messages.length === 0 && (
               <div className="shape-start">
@@ -687,6 +718,8 @@ function Conversation({ id }: { id: string }) {
                 value={text}
                 placeholder={answering ? "Waiting for the answer…" : copy.placeholder}
                 onChange={(e) => setText(e.target.value)}
+                onFocus={() => setTyping(true)}
+                onBlur={() => setTyping(false)}
                 onPaste={onPaste}
                 onDrop={onDrop}
                 onDragOver={(e) => e.preventDefault()}

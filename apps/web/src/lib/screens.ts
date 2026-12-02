@@ -40,3 +40,39 @@ export function useIsPhone(): boolean {
   }, []);
   return phone;
 }
+
+/** The height of the part of the screen the person can see right now. */
+function visibleHeight(): number {
+  return window.visualViewport?.height ?? window.innerHeight;
+}
+
+/*
+ * The height of the screen the keyboard leaves free (epic #178, design D7).
+ * Android Chrome shrinks the page for the keyboard because index.html asks it
+ * to (`interactive-widget=resizes-content`); iPhone Safari does not, and only
+ * the visual viewport says how much is left. While a component using this is
+ * mounted, the height is also written to `--vv-h` on <html> so the stylesheet
+ * can size the chat to it. A browser without `visualViewport` falls back to
+ * `innerHeight`, and the stylesheet to `100dvh`.
+ */
+export function useVisibleHeight(): number {
+  const [height, setHeight] = useState(() => (typeof window === "undefined" ? 0 : visibleHeight()));
+  useEffect(() => {
+    const root = document.documentElement;
+    const vv = window.visualViewport;
+    const onResize = () => {
+      const h = visibleHeight();
+      root.style.setProperty("--vv-h", `${h}px`);
+      setHeight(h);
+    };
+    onResize();
+    vv?.addEventListener("resize", onResize);
+    window.addEventListener("resize", onResize);
+    return () => {
+      vv?.removeEventListener("resize", onResize);
+      window.removeEventListener("resize", onResize);
+      root.style.removeProperty("--vv-h");
+    };
+  }, []);
+  return height;
+}
