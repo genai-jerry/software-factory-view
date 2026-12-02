@@ -446,14 +446,20 @@ function Conversation({ id }: { id: string }) {
 
   const count = q.data?.messages?.length ?? 0;
   const answering = (q.data?.messages ?? []).some((m) => m.status === "pending");
-  useEffect(() => {
-    endRef.current?.scrollIntoView?.({ block: "end" });
-  }, [count, send.isPending, answering]);
-
   // Typing on a phone (epic #178, design D7): the chat is sized to the screen
   // the keyboard leaves free, so the composer and the latest message stay in
   // view. styles.css does the sizing from --vv-h and --chat-top.
   const phone = useIsPhone();
+  const messagesRef = useRef<HTMLDivElement>(null);
+  // Show the latest message. On a phone only the message list scrolls: the
+  // chat is already sized to the screen, and scrolling the page to the list's
+  // end would push the composer below the screen, under the keyboard.
+  const showLatest = () => {
+    const list = messagesRef.current;
+    if (phone && list) list.scrollTop = list.scrollHeight;
+    else endRef.current?.scrollIntoView?.({ block: "end" });
+  };
+  useEffect(() => showLatest(), [count, send.isPending, answering]);
   const visible = useVisibleHeight();
   const chatRef = useRef<HTMLElement>(null);
   const [typing, setTyping] = useState(false);
@@ -483,7 +489,7 @@ function Conversation({ id }: { id: string }) {
   useEffect(() => {
     if (!keyboardOpen) return;
     chatRef.current?.scrollIntoView?.({ block: "start" });
-    endRef.current?.scrollIntoView?.({ block: "end" });
+    showLatest();
   }, [keyboardOpen, visible]);
 
   const addFiles = async (files: FileList | File[]) => {
@@ -627,7 +633,7 @@ function Conversation({ id }: { id: string }) {
 
       <div className={`shape-body${showSpec ? " with-spec" : ""}`}>
         <section ref={chatRef} className="card shape-chat" aria-label="Conversation">
-          <div className="shape-messages">
+          <div ref={messagesRef} className="shape-messages">
             {messages.length === 0 && (
               <div className="shape-start">
                 <p className="muted">

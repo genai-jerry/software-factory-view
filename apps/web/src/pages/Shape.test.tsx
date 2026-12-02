@@ -757,6 +757,45 @@ describe("Shape on a phone", () => {
     shell.remove();
   });
 
+  it("scrolls only the message list to the latest message while typing, never the page", async () => {
+    // Review finding on Task 8: scrolling the page to the list's end pushed
+    // the composer below the screen, under the keyboard.
+    screenIs(true);
+    const shell = document.createElement("div");
+    shell.className = "shell";
+    document.body.appendChild(shell);
+    const calls: unknown[] = [];
+    const before = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element, arg?: boolean | ScrollIntoViewOptions) {
+      calls.push(arg);
+    };
+    try {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/shape/c1"]}>
+            <Routes>
+              <Route path="/shape/:id" element={<ShapePage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+        { container: shell.appendChild(document.createElement("div")) },
+      );
+      const box = await screen.findByRole("textbox", { name: "Your message" });
+      const list = document.querySelector(".shape-messages") as HTMLElement;
+      Object.defineProperty(list, "scrollHeight", { configurable: true, value: 900 });
+      act(() => box.focus());
+      expect(shell.classList.contains("keyboard-open")).toBe(true);
+      expect(list.scrollTop).toBe(900);
+      // The chat moves to the top of the screen; nothing aligns to the page's end.
+      expect(calls).toContainEqual({ block: "start" });
+      expect(calls).not.toContainEqual({ block: "end" });
+    } finally {
+      Element.prototype.scrollIntoView = before;
+      shell.remove();
+    }
+  });
+
   it("leaves the nav alone on tablet and desktop when the composer has focus", async () => {
     screenIs(false);
     const shell = document.createElement("div");
