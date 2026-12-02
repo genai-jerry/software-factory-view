@@ -162,6 +162,7 @@ export function Shell({
  */
 const MORE_PATHS = [
   "/activity",
+  "/planner",
   "/environments",
   "/pipeline",
   "/flow",
@@ -181,8 +182,8 @@ export function isMorePage(pathname: string): boolean {
 /**
  * The side nav (desktop) lists every primary screen. The bottom nav (below
  * 1024px, `onMore` set) shows exactly five items in one row — Work,
- * Decisions, Shape, Investigate, More — and Activity moves into the More
- * sheet (epic 178, design D2): six items wrapped to two rows on a phone.
+ * Decisions, Shape, Investigate, More — and Activity and Planner (epic 210)
+ * move into the More sheet (epic 178, design D2): six items wrapped to two rows on a phone.
  */
 function PrimaryLinks({
   inboxCount,
@@ -210,6 +211,7 @@ function PrimaryLinks({
       {!onMore && <NavLink to="/environments">Environments</NavLink>}
       <NavLink to="/shape">Shape</NavLink>
       <NavLink to="/investigate">Investigate</NavLink>
+      {!onMore && <NavLink to="/planner">Planner</NavLink>}
       {onMore ? (
         <button type="button" className={moreActive ? "nav-more active" : "nav-more"} onClick={onMore}>
           More
@@ -273,6 +275,9 @@ function MoreMenu({
     <div className="more-menu">
       <NavLink to="/activity" onClick={onNavigate}>
         Activity
+      </NavLink>
+      <NavLink to="/planner" onClick={onNavigate}>
+        Planner
       </NavLink>
       <NavLink to="/environments" onClick={onNavigate}>
         Environments

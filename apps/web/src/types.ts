@@ -752,6 +752,8 @@ export interface ShapeConversation {
     issueId: string | null;
     /** Set when the idea is about an epic: it reads the epic's branch and documents. */
     epic?: ShapeEpicRef | null;
+    /** The planner item the conversation started from (epic #210); null once the item is deleted. */
+    plannerItem?: { id: string; title: string } | null;
   };
   messages: ShapeMessage[];
 }
@@ -867,4 +869,52 @@ export interface SimulatedCaseVerdict {
   result: "passed" | "failed";
   /** The failing steps, as the scenario runner wrote them. */
   failures: string[];
+}
+
+/** Planner (epic #210): one row of the team's list, as `/api/planner` returns it. */
+export type PlannerKind = "idea" | "bug" | "query";
+export type PlannerPriority = "urgent" | "high" | "medium" | "low";
+export type PlannerStatus = "new" | "shaping" | "in_progress" | "needs_confirmation" | "closed";
+
+export interface PlannerItem {
+  id: string;
+  orgId: string;
+  projectId: string | null;
+  projectName: string | null;
+  area: string;
+  title: string;
+  kind: PlannerKind;
+  priority: PlannerPriority;
+  status: PlannerStatus;
+  reportedBy: string;
+  /** YYYY-MM-DD */
+  reportedOn: string;
+  sheetNumber: string | null;
+  conversation: { id: string; kind: "shape" | "investigate"; title: string; startedBy: string; mine: boolean } | null;
+  issue: { url: string; number: number; repo: string } | null;
+  commentCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PlannerComment {
+  id: string;
+  entry: "comment" | "status";
+  authorKind: "person" | "import" | "work";
+  author: string;
+  body: string;
+  fromStatus: string | null;
+  toStatus: string | null;
+  createdAt: string;
+}
+
+export interface PlannerList {
+  orgs: Array<{ id: string; role: string }>;
+  groups: Array<{ projectId: string | null; projectName: string | null; areas: Array<{ area: string; items: PlannerItem[] }> }>;
+}
+
+export interface PlannerItemView {
+  item: PlannerItem;
+  comments: PlannerComment[];
+  role: string | null;
 }
