@@ -20,7 +20,7 @@ import { localTimesHtml } from "../lib/localTimes.js";
  * the requirement into work — the same door Add work uses.
  */
 
-interface Target {
+export interface Target {
   id: string;
   fullName: string;
   projectId: string | null;
@@ -149,14 +149,14 @@ function NewProductChip() {
   );
 }
 
-const NEW_PRODUCT = "new";
+export const NEW_PRODUCT = "new";
 
 /**
  * What the "Which product" select offers: each project's repositories, led
  * by "All of <project>" when the project has more than one, so an idea can
  * span them. Repositories outside a project come last.
  */
-function targetOptions(enabled: Target[]): Array<{ value: string; label: string }> {
+export function targetOptions(enabled: Target[]): Array<{ value: string; label: string }> {
   const byProject = new Map<string, { name: string; repos: Target[] }>();
   const loose: Target[] = [];
   for (const t of enabled) {
@@ -575,6 +575,11 @@ function Conversation({ id }: { id: string }) {
             <Link to={copy.base}>{copy.crumb}</Link> › {conversation.title}
           </p>
           <h1>{conversation.title}</h1>
+          {conversation.plannerItem && (
+            <p className="muted shape-planner-link">
+              From the planner: <Link to={`/planner/${conversation.plannerItem.id}`}>{conversation.plannerItem.title}</Link>
+            </p>
+          )}
           <p className="muted">
             {newProduct ? <NewProductChip /> : acrossProject ? <ProjectChip name={conversation.project?.name ?? "the project"} /> : <RepoChip fullName={conversation.repo!} />}
             {newProduct ? (

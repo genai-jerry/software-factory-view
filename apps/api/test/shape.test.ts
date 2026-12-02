@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { CredentialStore, encryptSecret, loadConfig } from "@console/core";
-import { artifactCache, changeArtifacts, changes, estates, issues, memberships, orgs, projects, repos, sessions, users } from "@console/db";
+import { artifactCache, changeArtifacts, changes, estates, issues, memberships, orgs, plannerComments, plannerItems, projects, repos, sessions, users } from "@console/db";
 import { eq, sql } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -488,6 +488,40 @@ describe("Shape resumes its Claude session", () => {
     expect(specAsk.body!.conversation).toBe(convId);
     expect(specAsk.body!.session).toBeUndefined();
     expect(String(specAsk.body!.context)).toContain("Person: What does the leads page show?");
+  });
+});
+
+describe("Shape from a planner item reads the item on every answer", () => {
+  it("sends a comment added after the conversation started, even on a resumed session (design D6)", async () => {
+    const d = deps.dbh.db;
+    const item = (
+      await d
+        .insert(plannerItems)
+        .values({ orgId: id.org!, title: "Callback reminders", kind: "idea", priority: "high", status: "new", reportedBy: "Internal", reportedOn: "2026-11-16" })
+        .returning()
+    )[0]!;
+    await d.insert(plannerComments).values({ orgId: id.org!, itemId: item.id, entry: "comment", authorKind: "import", authorName: "Sheet import", body: "16-Nov: asked by the sales team" });
+    const created = await app.inject({ method: "POST", url: "/api/shape", headers: headers(jerryCookie), payload: { repoId: id.repo, plannerItemId: item.id } });
+    expect(created.statusCode).toBe(200);
+    const convId = (created.json() as { id: string }).id;
+
+    // Cold start: the item and its comments travel with the full grounding.
+    let calls = stubNetwork("Reminders could go by SMS.", { session: "p1", resumed: false });
+    await say(convId, { text: "What is this item about?" });
+    const first = calls.find((c) => c.url === `${ORCH}/asks`)!;
+    expect(first.body!.session).toBeUndefined();
+    expect(String(first.body!.context)).toContain("Title: Callback reminders");
+    expect(String(first.body!.context)).toContain("16-Nov: asked by the sales team");
+
+    // A teammate adds a comment; the next message resumes p1 and still sees it.
+    await d.insert(plannerComments).values({ orgId: id.org!, itemId: item.id, entry: "comment", authorKind: "person", authorName: "other", body: "17-Nov: wants SMS too" });
+    calls = stubNetwork("The team wants SMS.", { session: "p1", resumed: true });
+    await say(convId, { text: "What did the team add?" });
+    const second = calls.find((c) => c.url === `${ORCH}/asks`)!;
+    expect(second.body!.session).toBe("p1");
+    expect(String(second.body!.context)).toContain("Repository: acme/app");
+    expect(String(second.body!.context)).toContain("17-Nov: wants SMS too");
+    expect(String(second.body!.context)).not.toContain("Person:");
   });
 });
 

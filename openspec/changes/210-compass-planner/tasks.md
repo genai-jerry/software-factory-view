@@ -76,6 +76,7 @@ organisation's items stay hidden* (every row carries its organisation) and
 
 **Repo:** software-factory-view. **Depends on:** Task 1.
 **Sub-issue:** #213.
+**Status:** [x] implemented on branch `factory/213-planner-api`.
 
 Add the planner routes that list, add and edit items, scoped to the signed-in
 person's organisations like every other route:
@@ -101,6 +102,7 @@ required*, *Editing another member's item*.
 
 **Repo:** software-factory-view. **Depends on:** Task 2.
 **Sub-issue:** #214.
+**Status:** [x] implemented on branch `factory/214-planner-comments-status-delete`.
 
 Add the routes for the comment log, the status change by hand, and delete:
 
@@ -122,6 +124,7 @@ hand*, *Manual override*, *Status changes are logged* (the by-hand part),
 
 **Repo:** software-factory-view. **Depends on:** Task 2.
 **Sub-issue:** #215.
+**Status:** [x] implemented on branch `factory/215-planner-page`.
 
 Add the Planner page to the web app and put a Planner link in the main
 navigation beside Shape and Investigate, on the desktop nav and the phone
@@ -144,6 +147,7 @@ planner* (the read-only view), *Closed items are filtered out by default*,
 
 **Repo:** software-factory-view. **Depends on:** Task 3 and Task 4.
 **Sub-issue:** #218.
+**Status:** [x] implemented on branch `factory/218-planner-writing`.
 
 Give the Planner page its writing controls, shown to members, admins and
 owners and hidden from viewers:
@@ -167,6 +171,7 @@ owners and hidden from viewers:
 
 **Repo:** software-factory-view. **Depends on:** Task 2.
 **Sub-issue:** #216.
+**Status:** [x] implemented on branch `factory/216-start-conversation-from-item`.
 
 Let a conversation be started from a planner item, on the API side:
 
@@ -195,6 +200,7 @@ automatic Shaping move).
 
 **Repo:** software-factory-view. **Depends on:** Task 6.
 **Sub-issue:** #219.
+**Status:** [x] implemented on branch `factory/219-status-follows-work`.
 
 Move the item's status from the work its conversation opened:
 
@@ -215,6 +221,7 @@ override*, *Status changes are logged* (the automatic moves).
 
 **Repo:** software-factory-view. **Depends on:** Task 5 and Task 6.
 **Sub-issue:** #220.
+**Status:** [x] implemented on branch `factory/220-shape-this-on-planner`.
 
 Show the conversation link on the Planner page and on the Shape and
 Investigate pages:
@@ -240,6 +247,7 @@ private*, *Starting a second conversation*, *The conversation links back*,
 
 **Repo:** software-factory-view. **Depends on:** Task 2.
 **Sub-issue:** #217.
+**Status:** [x] implemented on branch `factory/217-csv-import`.
 
 Add the import route, for admins and owners only. It takes one CSV file
 exported from one tab of the planning sheet, with the project, the area and
@@ -272,6 +280,7 @@ tries to import*.
 
 **Repo:** software-factory-view. **Depends on:** Task 5 and Task 9.
 **Sub-issue:** #221.
+**Status:** [x] implemented on branch `factory/221-import-screen`.
 
 Give admins and owners an import control on the Planner page, hidden from
 members and viewers:

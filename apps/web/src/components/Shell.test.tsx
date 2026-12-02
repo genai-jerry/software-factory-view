@@ -1,6 +1,8 @@
 // The one-row bottom nav (epic 178, task 2; design D2): below 1024px the nav
 // shows five items — Work, Decisions, Shape, Investigate, More — and
 // Activity lives in the More sheet. The side nav keeps Activity in place.
+// The Planner (epic 210) sits after Investigate in the side nav and after
+// Activity in the More sheet, so the bottom row stays at five.
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -61,6 +63,8 @@ describe("bottom nav", () => {
     const links = within(sheet).getAllByRole("link");
     expect(links[0]).toHaveTextContent("Activity");
     expect(links[0]).toHaveAttribute("href", "/activity");
+    expect(links[1]).toHaveTextContent("Planner");
+    expect(links[1]).toHaveAttribute("href", "/planner");
   });
 
   it("marks More as active on a page reached through More", () => {
@@ -80,12 +84,23 @@ describe("side nav", () => {
     const side = document.querySelector<HTMLElement>("nav.sidenav")!;
     expect(within(side).getByRole("link", { name: "Activity" })).toHaveAttribute("href", "/activity");
   });
+
+  it("puts Planner right after Shape and Investigate", () => {
+    renderShell();
+    const side = document.querySelector<HTMLElement>("nav.sidenav")!;
+    const names = within(side).getAllByRole("link").map((l) => l.textContent);
+    const at = names.indexOf("Investigate");
+    expect(names[at - 1]).toBe("Shape");
+    expect(names[at + 1]).toBe("Planner");
+    expect(within(side).getByRole("link", { name: "Planner" })).toHaveAttribute("href", "/planner");
+  });
 });
 
 describe("isMorePage", () => {
   it("matches More pages and their sub-paths, not the nav-row pages", () => {
     expect(isMorePage("/activity")).toBe(true);
     expect(isMorePage("/settings")).toBe(true);
+    expect(isMorePage("/planner/abc")).toBe(true);
     expect(isMorePage("/environments/abc")).toBe(true);
     expect(isMorePage("/")).toBe(false);
     expect(isMorePage("/decisions")).toBe(false);
