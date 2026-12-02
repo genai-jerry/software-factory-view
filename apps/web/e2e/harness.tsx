@@ -391,6 +391,8 @@ const gsPanel: GatePanelData = {
     ],
     cases: [],
     testsOutstanding: 0,
+    bugs: [],
+    bugsOpen: 0,
     allGreen: true,
     report: {
       author: "factory-bot",
@@ -433,9 +435,13 @@ const g3Panel: GatePanelData = {
   ],
 };
 
-/** A client that answers the gate query from a fixture instead of the API. */
+/**
+ * A client that answers the gate query from a fixture instead of the API. The
+ * gate tab brings its own fetcher, so the panel is also seeded into the cache
+ * (never stale): the screen renders with no API running, as in CI.
+ */
 function gateClient(panel: GatePanelData) {
-  return new QueryClient({
+  const client = new QueryClient({
     defaultOptions: {
       queries: {
         retry: false,
@@ -447,6 +453,8 @@ function gateClient(panel: GatePanelData) {
       },
     },
   });
+  client.setQueryData(["gate", "epic-9"], panel);
+  return client;
 }
 
 /**

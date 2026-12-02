@@ -293,6 +293,7 @@ function ProjectsSection({ orgId, canEdit }: { orgId: string; canEdit: boolean }
           <RepoChip fullName={r.fullName} />
           <span className="muted check-row-name wrap-anywhere">{r.fullName}</span>
           <select
+            aria-label={`Project for ${r.fullName}`}
             value={r.projectId ?? ""}
             disabled={!canEdit}
             onChange={(e) => assign.mutate({ repoId: r.id, projectId: e.target.value || null })}
@@ -632,7 +633,7 @@ function InsightSection({
       </p>
       <div className="row">
         <label style={{ minWidth: "4.5rem" }}>Provider</label>
-        <select value={provider} onChange={(e) => pickProvider(e.target.value)} disabled={!canEdit} className="field-auto">
+        <select aria-label="Provider" value={provider} onChange={(e) => pickProvider(e.target.value)} disabled={!canEdit} className="field-auto">
           {s.insight.providers.map((p) => (
             <option value={p} key={p}>
               {PROVIDER_LABELS[p] ?? p}
@@ -763,7 +764,7 @@ function SecretsSection({ orgId, settings: s, canEdit }: { orgId: string; settin
         </p>
       )}
       <div className="row">
-        <select value={name} onChange={(e) => setName(e.target.value)} disabled={!canEdit} className="field-auto">
+        <select aria-label="Secret" value={name} onChange={(e) => setName(e.target.value)} disabled={!canEdit} className="field-auto">
           {s.allowedSecrets.map((n) => (
             <option key={n} value={n}>
               {n}
@@ -772,6 +773,7 @@ function SecretsSection({ orgId, settings: s, canEdit }: { orgId: string; settin
         </select>
         <input
           type="password"
+          aria-label="Secret value"
           value={value}
           onChange={(e) => setValue(e.target.value)}
           placeholder="token value"

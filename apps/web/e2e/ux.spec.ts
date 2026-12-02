@@ -20,7 +20,7 @@ for (const vp of VIEWPORTS) {
 
     test("expedited workspace and the GS panel do not pan", async ({ page }) => {
       await page.goto("/e2e.html?screen=expedite");
-      await expect(page.getByText("auto — Implementer next")).toBeVisible();
+      await expect(page.getByText("auto — Implementer next").first()).toBeVisible();
       await noPagePan(page);
 
       await page.goto("/e2e.html?screen=gate-staging");
@@ -62,10 +62,10 @@ for (const vp of VIEWPORTS) {
       await expect(page.getByRole("link", { name: "Compass" })).toBeVisible();
       if (vp.width < 1024) {
         await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
-        await expect(page.getByRole("link", { name: "My work" })).toBeVisible();
+        await expect(page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Work" })).toBeVisible();
         await expect(page.getByRole("button", { name: "More" })).toBeVisible();
       } else {
-        await expect(page.getByRole("link", { name: "My work" })).toBeVisible();
+        await expect(page.getByRole("link", { name: "Work", exact: true }).first()).toBeVisible();
       }
       await noPagePan(page);
     });
@@ -145,7 +145,7 @@ test.describe("phone jobs 360px", () => {
     await page.goto("/e2e.html?screen=expedite");
     await expect(page.getByTitle(/factory:expedite/).first()).toBeVisible();
     // The task board says what runs by itself, and asks for nothing.
-    await expect(page.getByText("auto — Implementer next")).toBeVisible();
+    await expect(page.getByText("auto — Implementer next").first()).toBeVisible();
     await expect(page.getByText("auto — QA next")).toBeVisible();
     await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Start QA" })).toHaveCount(0);
@@ -202,7 +202,8 @@ test.describe("phone jobs 360px", () => {
     // silently absorb. Their render and no-pan coverage is above.
     for (const screen of ["expedite", "gate-staging"]) {
       await page.goto(`/e2e.html?screen=${screen}`);
-      const results = await new AxeBuilder({ page }).analyze();
+      // The WCAG 2.1 A/AA rules the phone checks use (e2e/phone.spec.ts).
+      const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
       expect(results.violations, `${screen}: ${results.violations.map((v) => `${v.id}: ${v.help}`).join("\n")}`).toEqual([]);
     }
   });

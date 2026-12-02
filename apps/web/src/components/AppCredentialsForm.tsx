@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api, ApiError } from "../api.js";
 import type { SetupStatus } from "../types.js";
 
@@ -67,6 +67,8 @@ function clearDraft(): void {
  * PEM (or any remount) does not empty the form.
  */
 export function AppCredentialsForm({ status, onSaved }: { status: SetupStatus; onSaved: () => void }) {
+  // Each field is named by its label (WCAG 1.3.1): the label points at the input.
+  const fid = useId();
   // Only a stored registration can be patched field by field. Credentials that
   // come from the environment, or a row that cannot be decrypted, need the full
   // set — entering it is what replaces them.
@@ -143,16 +145,17 @@ export function AppCredentialsForm({ status, onSaved }: { status: SetupStatus; o
         </div>
       )}
       <p>
-        <label className="muted">App ID (numeric)</label>
-        <input inputMode="numeric" placeholder="123456" value={appId} onChange={(e) => setAppId(e.target.value)} />
+        <label className="muted" htmlFor={`${fid}-appid`}>App ID (numeric)</label>
+        <input id={`${fid}-appid`} inputMode="numeric" placeholder="123456" value={appId} onChange={(e) => setAppId(e.target.value)} />
       </p>
       <p>
-        <label className="muted">App slug (optional — the name in its github.com/apps/… URL)</label>
-        <input placeholder="factory-console" value={slug} onChange={(e) => setSlug(e.target.value)} />
+        <label className="muted" htmlFor={`${fid}-slug`}>App slug (optional — the name in its github.com/apps/… URL)</label>
+        <input id={`${fid}-slug`} placeholder="factory-console" value={slug} onChange={(e) => setSlug(e.target.value)} />
       </p>
       <p>
-        <label className="muted">Private key (.pem, BEGIN/END lines included){editing && ` — ${keep}`}</label>
+        <label className="muted" htmlFor={`${fid}-pem`}>Private key (.pem, BEGIN/END lines included){editing && ` — ${keep}`}</label>
         <textarea
+          id={`${fid}-pem`}
           rows={5}
           placeholder={
             editing ? "A key is stored — paste a new .pem only to replace it" : "-----BEGIN RSA PRIVATE KEY-----\n…\n-----END RSA PRIVATE KEY-----"
@@ -163,16 +166,16 @@ export function AppCredentialsForm({ status, onSaved }: { status: SetupStatus; o
         />
       </p>
       <p>
-        <label className="muted">OAuth Client ID</label>
-        <input placeholder="Iv1.…" value={clientId} onChange={(e) => setClientId(e.target.value)} />
+        <label className="muted" htmlFor={`${fid}-clientid`}>OAuth Client ID</label>
+        <input id={`${fid}-clientid`} placeholder="Iv1.…" value={clientId} onChange={(e) => setClientId(e.target.value)} />
       </p>
       <p>
-        <label className="muted">OAuth Client secret{editing && ` — ${keep}`}</label>
-        <input type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} />
+        <label className="muted" htmlFor={`${fid}-secret`}>OAuth Client secret{editing && ` — ${keep}`}</label>
+        <input id={`${fid}-secret`} type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} />
       </p>
       <p>
-        <label className="muted">Webhook secret{editing && status.hasWebhookSecret && ` — ${keep}`}</label>
-        <input type="password" value={webhookSecret} onChange={(e) => setWebhookSecret(e.target.value)} />
+        <label className="muted" htmlFor={`${fid}-webhook`}>Webhook secret{editing && status.hasWebhookSecret && ` — ${keep}`}</label>
+        <input id={`${fid}-webhook`} type="password" value={webhookSecret} onChange={(e) => setWebhookSecret(e.target.value)} />
         {!webhookSecret && !status.hasWebhookSecret && (
           <span className="muted">
             Leave blank only if the App has no webhook secret — the Console rejects unverified deliveries, so updates will then
