@@ -181,6 +181,22 @@ describe("ShapePage", () => {
     expect(vi.mocked(api.post).mock.calls.find((c) => c[0] === "/api/shape/c1/attachments")?.[1]).toMatchObject({ name: "shot.png", mime: "image/png", dataB64: expect.any(String) });
   });
 
+  /* Spec scenario "Removing an attached image" (epic #178, Task 8): the
+     remove button is the `.shape-thumb button` that styles.test.ts proves is
+     a 44 by 44 target, and pressing it removes the image. */
+  it("shows a remove button on an attached image, inside the 44 by 44 rule, that removes it", async () => {
+    renderAt("/shape/c1");
+    await screen.findByText("Here is the page with the panel.");
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
+    await userEvent.upload(screen.getByLabelText("Attach images"), file);
+    expect(await screen.findByAltText("shot.png")).toBeInTheDocument();
+    const remove = screen.getByRole("button", { name: "Remove shot.png" });
+    expect(remove.tagName).toBe("BUTTON");
+    expect(remove.parentElement?.classList.contains("shape-thumb")).toBe(true);
+    await userEvent.click(remove);
+    await waitFor(() => expect(screen.queryByAltText("shot.png")).not.toBeInTheDocument());
+  });
+
   it("keeps Enter as a new line and sends only on Send", async () => {
     vi.mocked(api.post).mockResolvedValue({ message: conversation.messages[1], conversation: { title: "Day-wise calling panel" } });
     renderAt("/shape/c1");
