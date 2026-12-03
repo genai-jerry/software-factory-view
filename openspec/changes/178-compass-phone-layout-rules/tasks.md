@@ -156,6 +156,7 @@ attached image*.
 ## Task 9 — The 360px and accessibility checks for every screen
 
 **Repo:** software-factory-view. **Depends on:** Tasks 3, 4, 5, 6 and 8 (every screen task).
+**Status:** done (#188).
 
 Extend the phone tests in `apps/web/e2e/` so that every route the app
 defines gets, at 360px: a no-sideways-scroll check, and an accessibility

@@ -157,11 +157,11 @@ describe("EnvironmentsPage", () => {
   it("names the repo of each task and each staging, and not on epics", async () => {
     show(view);
     const board = await screen.findByLabelText("Build environments");
-    const task = within(board).getByRole("button", { name: /^The status map:/ });
+    const task = within(board).getByRole("button", { name: /^TASK.*The status map/ });
     expect(within(task).getByTitle("Built in acme/api")).toHaveTextContent("api");
-    const epic = within(board).getAllByRole("button", { name: /^Booker status:/ })[0]!;
+    const epic = within(board).getAllByRole("button", { name: /^EPIC.*Booker status/ })[0]!;
     expect(within(epic).queryByTitle(/^Built in/)).toBeNull();
-    const staging = within(board).getByRole("button", { name: /^Staging:/ });
+    const staging = within(board).getByRole("button", { name: /^STAGING/ });
     expect(within(staging).getByTitle("The staging branch of acme/api")).toHaveTextContent("api");
   });
 
@@ -169,7 +169,7 @@ describe("EnvironmentsPage", () => {
     show(view);
     const board = await screen.findByLabelText("Build environments");
     const hue = laneColors(["acme/api#34"]).get("acme/api#34")!;
-    const epicCell = within(board).getAllByRole("button", { name: /^Booker status:/ })[0]!.closest(".env-lane-epic") as HTMLElement;
+    const epicCell = within(board).getAllByRole("button", { name: /^EPIC.*Booker status/ })[0]!.closest(".env-lane-epic") as HTMLElement;
     expect(epicCell.style.getPropertyValue("--lane")).toBe(hue);
     const staged = within(board).getByText("Merged onto staging").parentElement!;
     expect(staged).toHaveTextContent("Booker status");
@@ -185,7 +185,7 @@ describe("EnvironmentsPage", () => {
 
   it("opens an environment to show what it remembers, newest first, with its runs", async () => {
     show(view);
-    fireEvent.click(await screen.findByRole("button", { name: /^The status map: Running/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^TASK.*The status map.*running/ }));
     const sheet = await screen.findByRole("dialog");
     expect(sheet).toHaveTextContent("What this environment remembers");
     expect(sheet).toHaveTextContent("Loader tests hang. Stub the lookup first.");
@@ -229,7 +229,7 @@ describe("EnvironmentsPage", () => {
     expect(within(items[0]!).getByRole("link").getAttribute("href")).toBe("https://github.com/acme/api/pull/246");
     expect(within(items[0]!).getByRole("link").getAttribute("target")).toBe("_blank");
     // the card's own button is untouched: the popup is not inside it
-    expect(within(board).getByRole("button", { name: /^The status map:/ }).contains(pop)).toBe(false);
+    expect(within(board).getByRole("button", { name: /^TASK.*The status map/ }).contains(pop)).toBe(false);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(within(board).queryByRole("dialog")).toBeNull();
     expect(icon.getAttribute("aria-expanded")).toBe("false");
@@ -260,7 +260,7 @@ describe("EnvironmentsPage", () => {
   it("says on a card which branch its last run merged onto, and names the pull requests in the sheet", async () => {
     show(view);
     const board = await screen.findByLabelText("Build environments");
-    const epic = within(board).getAllByRole("button", { name: /^Booker status:/ })[0]!;
+    const epic = within(board).getAllByRole("button", { name: /^EPIC.*Booker status/ })[0]!;
     expect(epic).toHaveTextContent("Merged 2 pull requests onto factory/epic-34");
     expect(epic.textContent).not.toMatch(/#\d/);
     fireEvent.click(epic);

@@ -638,7 +638,8 @@ function Conversation({ id }: { id: string }) {
 
       <div className={`shape-body${showSpec ? " with-spec" : ""}`}>
         <section ref={chatRef} className="card shape-chat" aria-label="Conversation">
-          <div ref={messagesRef} className="shape-messages">
+          {/* It scrolls on its own, so it takes keyboard focus to scroll by keys (WCAG 2.1.1). */}
+          <div ref={messagesRef} className="shape-messages" role="region" aria-label="Messages" tabIndex={0}>
             {messages.length === 0 && (
               <div className="shape-start">
                 <p className="muted">

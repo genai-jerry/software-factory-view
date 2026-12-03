@@ -118,7 +118,6 @@ function EnvCardView({ card, now, onOpen, wide }: { card: EnvCard; now: number; 
         type="button"
         className={`env-card env-${state}${wide ? " env-wide" : ""}`}
         onClick={() => onOpen(card)}
-        aria-label={`${card.title}: ${stateWord(state)}. Open what this environment remembers.`}
       >
         <span className="env-kind">
           {kindWord}
@@ -143,6 +142,9 @@ function EnvCardView({ card, now, onOpen, wide }: { card: EnvCard; now: number; 
           </span>
         )}
         {card.notes[0]?.merged?.length ? <span className="env-merged">{mergedWords(card.notes[0].merged)}</span> : null}
+        {/* The card is named by what it shows (WCAG 2.5.3: the visible text is
+            part of the name); this only adds what pressing it does. */}
+        <span className="sr-only"> Open what this environment remembers.</span>
       </button>
       {card.pulls?.length > 0 && <Pulls card={card} now={now} />}
     </div>
