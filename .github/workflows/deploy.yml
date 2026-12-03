@@ -94,6 +94,41 @@ jobs:
         env:
           TEST: ${{ steps.scope.outputs.scope == 'all' && '-r' || steps.scope.outputs.test }}
         run: pnpm $TEST test
+      # The phone checks (epic #178, design D10): every screen at 360px, axe, and
+      # 44px controls, run in the real app against recorded API answers. They sit
+      # in this required check rather than a job of their own, so a pull request
+      # that breaks a screen on a phone cannot merge. They run whenever the web
+      # app is checked: a change to the web app, to core (which it reads), or to
+      # anything outside the packages.
+      - id: phone
+        name: Playwright version
+        if: steps.scope.outputs.run == 'true' && (steps.scope.outputs.scope == 'all' || contains(steps.scope.outputs.test, '@console/web'))
+        run: echo "version=$(pnpm --filter @console/web exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - name: Cache the browser
+        if: steps.phone.outcome == 'success'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.phone.outputs.version }}
+      - name: Install the browser
+        if: steps.phone.outcome == 'success'
+        run: pnpm --filter @console/web exec playwright install --with-deps chromium
+      - name: Phone checks
+        if: steps.phone.outcome == 'success'
+        env:
+          CI: "true"
+        run: pnpm --filter @console/web test:e2e
+      # A failed check is named in the log as `<route> — <check>`; the report
+      # holds the screenshots and traces behind it.
+      - name: Phone check report
+        if: failure() && steps.phone.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: phone-check-report
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
+          retention-days: 7
 
   deploy:
     name: vps
