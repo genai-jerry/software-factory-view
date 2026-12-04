@@ -5,8 +5,9 @@
 
 Compass is the optional web app for the
 **[Software Factory](https://github.com/genai-jerry/claude-software-factory)**:
-one place to set the factory up on a repository, see where every piece of work
-is, and approve or reject it at each gate, from a browser or a phone.
+one place to set the factory up on a repository, turn ideas and production
+problems into work, see where every piece of work is, and approve or reject it
+at each gate, from a browser, a phone or Telegram.
 
 > **New here? Start with the
 > [Software Factory](https://github.com/genai-jerry/claude-software-factory).**
@@ -15,10 +16,10 @@ is, and approve or reject it at each gate, from a browser or a phone.
 > other people find them.
 
 <!-- TODO(Jerry): add 2-3 screenshots here and delete this table's TODO text.
-     Suggested files: docs/screenshots/my-work.png, flow-board.png,
+     Suggested files: docs/screenshots/work.png, flow-board.png,
      gate-panel-mobile.png. Check that no real repo names, people or hostnames
      show in them (see the PR checklist). -->
-| My work | Flow board | Gate panel on a phone |
+| Work | Flow board | Gate panel on a phone |
 |---|---|---|
 | _TODO: screenshot_ | _TODO: screenshot_ | _TODO: screenshot_ |
 
@@ -49,13 +50,37 @@ read-only UI without registering a GitHub App.
 
 **See the work**
 
-- **My work.** An attention queue of what needs you, with the reason it needs you.
-- **Flow.** The pipeline board across every connected repository.
-- **Epic workspace.** The stage rail, artifact reader (as proposed or as
-  approved), timeline, task board, dependency tree (including cross-repo
-  dependencies), and live factory-run status.
-- **Org health and ops.** Staleness, blocked work, and orchestrator run pages
-  with a live event timeline.
+- **Work.** The home page: what is moving, what waits on whom, and what is in
+  production. Each item opens on its own page, stage by stage (Clarify,
+  Design, Build, Test, Release), with what a person has to do at that stage.
+- **Decisions.** The queue of decisions waiting on you, counted per piece of
+  work rather than per issue.
+- **Activity.** What people and the factory did, newest first, with what is
+  running now and today's Claude use.
+- **Environments.** Where the factory's Claude sessions run: task, epic and
+  staging environments, left to right as work moves. For a repo with simulated
+  tests, a switch runs them on every staging deploy or only when you press
+  **Run now**.
+- **For engineers.** The pipeline board, Flow, the blocked inbox, the decision
+  log, and the epic workspace (artifact reader, timeline, task board,
+  dependency tree including cross-repo dependencies, live run status), plus
+  orchestrator run pages with a live event timeline.
+
+**Start work**
+
+- **Add work.** Say what you want done, why and for whom, with screenshots or
+  mock-ups. Compass opens the GitHub issue and the factory comes back with a
+  plan to approve.
+- **Shape.** A chat that turns an idea into work. It reads the repository you
+  pick, takes screenshots, can show a page or change as a sandboxed HTML mock,
+  and turns the conversation into a requirement and then an issue.
+- **Investigate.** The same chat for a production problem: it reads the code
+  (and logs, through a log-reading tool added in **Tools**) and ends in a fix
+  plan you can open as work.
+- **Planner.** The team's list of ideas, bugs and queries, grouped by project
+  and area, with priority, status and a comment log. **Shape this** or
+  **Investigate this** starts a linked conversation, and the item's status
+  follows the work it becomes. Admins can import a spreadsheet tab as CSV.
 
 **Decide**
 
@@ -67,10 +92,14 @@ read-only UI without registering a GitHub App.
 - **Expedite mode, the epic-ready phase and gate GS.** Plus a *Mark reviewed*
   shortcut at `factory:in-review`.
 - **System tests.** The test-plan artifact, the case catalog, the GS matrix, the
-  tester's queue with Test Passed / Test Failed verdicts, and bug reports
-  raised against an epic with repair confirmation.
-- **Blocked inbox.** Reply to `factory:blocked` issues. Your reply is an ordinary
-  comment, and the factory's own trigger unblocks the issue.
+  tester's queue with Test Passed / Test Failed verdicts, the results of
+  simulated test runs, and bug reports raised against an epic with repair
+  confirmation.
+- **Blocked questions.** Reply to `factory:blocked` issues. Your reply is an
+  ordinary comment, and the factory's own trigger unblocks the issue.
+- **Telegram.** Decisions that wait on you arrive in a Telegram chat. Decide
+  with a button, or talk it through with Claude first. Nothing is posted until
+  you confirm, and it is posted as you. See [docs/telegram.md](docs/telegram.md).
 - **Decision log.** Structured decisions stored on the epic as hidden-marker
   comments, indexed and searchable. Gate approvals are recorded automatically.
 - **Threads.** Discussions overlaid on GitHub comments with hidden
@@ -84,9 +113,17 @@ read-only UI without registering a GitHub App.
   organisation and repositories, create labels, write secrets, open the
   stub-files PR, run a 9-check validation suite, and adopt an existing factory
   install with one reconcile.
-- **Mobile-first.** At about 360px the signed-in UI is a top bar plus four
-  bottom destinations (My work, Flow, Inbox, More). A gate can be read and
-  approved on a phone.
+- **Tools.** MCP servers that Shape, Investigate, Ask and the factory's builds
+  can use, such as a log reader.
+- **Models.** Which Claude model each phase uses, for the organisation or one
+  project, with a fallback when the first choice cannot be reached.
+- **Settings.** The GitHub App's credentials and the organisation's members
+  and roles.
+- **Mobile-first.** Every screen fits a 360px phone without scrolling
+  sideways. The bottom nav is one row (Work, Decisions, Shape, Investigate,
+  More); everything else, Activity and Planner included, is under More. A gate
+  can be read and approved on a phone, and Shape and Investigate stay usable
+  with the keyboard open.
 
 Not built yet: full RBAC and estate scoping, billing, email and Slack
 notifications, thread digests and gate review briefs, config editors with
@@ -172,7 +209,9 @@ Common optional settings (the full list with comments is in
 |---|---|
 | `PUBLIC_ORIGIN` | The URL browsers use. OAuth callbacks and the App's webhook URL are derived from it. Defaults to `http://localhost:8080` |
 | `ANTHROPIC_API_KEY` | Enables the *Ask the Factory* panel. Leave blank to run without it |
-| `ORCHESTRATOR_URL`, `ORCHESTRATOR_DISPATCH_TOKEN` | Connect to the factory's [LangGraph orchestrator](https://github.com/genai-jerry/claude-software-factory/tree/main/orchestrator) |
+| `ORCHESTRATOR_URL`, `ORCHESTRATOR_DISPATCH_TOKEN` | Connect to the factory's [LangGraph orchestrator](https://github.com/genai-jerry/claude-software-factory/tree/main/orchestrator). Shape and Investigate answer through it, and the Environments page reads from it |
+| `INSIGHT_FAST_MODEL`, `INSIGHT_DEEP_MODEL`, `INSIGHT_ORG_BUDGET_TOKENS` | Models and per-organisation token budget for *Ask the Factory* |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_BOT_USERNAME` | Turn on Telegram decisions. The token and secret are required, the username optional; see [docs/telegram.md](docs/telegram.md) |
 | `GITHUB_API_URL`, `GITHUB_WEB_URL` | GitHub Enterprise Server |
 | `DEV_FAKE_LOGIN` | `1` enables read-only dev login. **Development only** |
 
@@ -215,7 +254,9 @@ Two deployment paths are included:
   Environment named `production`. GitHub forbids secret names that start with
   `GITHUB_`, so the App credentials are stored as `GH_APP_*` / `GH_OAUTH_*` and
   written to the server's `.env` under their real names. The secrets and
-  variables are listed at the top of the workflow file.
+  variables, including the optional Telegram ones, are listed at the top of
+  the workflow file. Pull requests are checked by the same workflow's
+  typecheck, test and build job, which runs only what the change can affect.
 - **From a laptop** with no Actions minutes:
   `./scripts/local-deploy.sh production`. See
   [`docs/LOCAL_DEPLOYMENT.md`](docs/LOCAL_DEPLOYMENT.md).
@@ -255,6 +296,8 @@ pnpm --filter @console/web test:e2e    # Playwright at 360/768/1280px + axe
    makes zero writes.
 7. **On a phone.** Open an epic waiting at G1 at about 360px, read the spec, and
    approve without panning.
+8. **Planner to work.** Add a bug on the Planner, press **Investigate this**,
+   and open the fix plan as work. The item's status follows the new issue.
 
 ## Architecture
 
@@ -263,7 +306,7 @@ A separate SPA and API (see
 
 ```
 apps/web          React 18 + Vite SPA (static; nginx serves it and proxies /api)
-apps/api          Fastify 5: GitHub OAuth, sessions, REST API, webhook endpoint
+apps/api          Fastify 5: GitHub OAuth, sessions, REST API, GitHub and Telegram webhooks
 apps/worker       BullMQ: webhook projection, reconciler
 packages/core     factory constants, markers, derivations, GitHub clients, crypto
 packages/db       Drizzle schema + forward-only SQL migrations (Postgres 16)
@@ -299,6 +342,7 @@ infra/            Dockerfiles, nginx.conf, deploy compose file
 | [10-factory-ops-view](docs/plan/10-factory-ops-view.md) | Factory ops view |
 | [11-dependency-tree-cross-repo-and-branch-policy](docs/plan/11-dependency-tree-cross-repo-and-branch-policy.md) | Dependency tree, cross-repo dependencies, branch policy |
 | [LOCAL_DEPLOYMENT](docs/LOCAL_DEPLOYMENT.md) | Deploying from a laptop |
+| [telegram](docs/telegram.md) | Turning on Telegram decisions |
 
 ## Contributing
 
