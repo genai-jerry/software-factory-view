@@ -243,6 +243,15 @@ export interface IssuePeekData {
 
 
 
+/**
+ * A task the factory will not move on by itself: it stopped re-running the
+ * role (its last runs changed nothing), or the task's pull request goes to a
+ * branch other than the item's, so the merge onto the item never comes.
+ */
+export type TaskHalt =
+  | { kind: "repeat-stop"; role: string | null; questions: string[]; at: string }
+  | { kind: "off-epic"; base: string; prUrl: string };
+
 export interface EpicWorkspace {
   epic: {
     id: string;
@@ -263,6 +272,8 @@ export interface EpicWorkspace {
     inStateSince?: string;
     /** A factory run live on the epic itself, with the orchestrator's word for the role when it can say. */
     running?: { role: string | null; runId: string | null } | null;
+    /** The factory's newest comment on the epic asks a person something, and nobody has answered since. */
+    openQuestions?: { questions: string[]; at: string; htmlUrl: string | null } | null;
   };
   repo: { id: string; fullName: string; defaultBranch: string };
   pipeline: string[];
@@ -309,6 +320,8 @@ export interface EpicWorkspace {
     repo?: string;
     /** The start gate is open AND still takes an approval: draw the button. */
     approvable: boolean;
+    /** Why a task that looks like it is moving is not: see `TaskHalt`. */
+    halt?: TaskHalt | null;
   }>;
   rollup: TaskRollup;
   blockedSubIssues: Array<{ id: string; number: number; title: string; htmlUrl: string }>;

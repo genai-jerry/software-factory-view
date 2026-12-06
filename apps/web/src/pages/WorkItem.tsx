@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api.js";
+import { EpicQuestions } from "../components/EpicQuestions.js";
 import { RepoChip } from "../components/RepoChip.js";
 import { EXPEDITE_BADGE, EXPEDITE_TITLE, namesOf, peopleLabel, plainTitle } from "../lib/labels.js";
 import { STAGES, STAGE_LABEL, stageOf, type Stage } from "../lib/work.js";
@@ -78,6 +79,7 @@ export function WorkItemPage({ me: _me }: { me: Me }) {
         </p>
       )}
       <FactoryQuiet data={data} />
+      {!past && <EpicQuestions data={data} />}
 
       <div className="wi-body">
         <div className="wi-main">

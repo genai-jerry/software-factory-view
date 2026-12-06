@@ -5,6 +5,7 @@ import { ApiError, api } from "../api.js";
 import { TaskStartGate } from "../components/Approve.js";
 import { AskAboutQuestion } from "../components/AskAboutQuestion.js";
 import { StartRoleButton } from "../components/NextStep.js";
+import { RepoChip } from "../components/RepoChip.js";
 import { namesOf, plainTitle } from "../lib/labels.js";
 import type { EpicWorkspace, IssuePeekData, NextStep } from "../types.js";
 
@@ -75,6 +76,8 @@ export function taskWord(t: Task): { word: TaskWord; text: string } {
   if (t.open && t.running && !merged) return { word: "writing", text: "Being written" };
   if (!t.open || merged) return { word: "done", text: "Done" };
   if (s === "factory:blocked") return { word: "stopped", text: "Stopped · asks you" };
+  // The factory will not move it on by itself — whatever the label says next.
+  if (t.halt) return { word: "stopped", text: "Stopped · needs you" };
   const role = roleStartOf(t);
   if (role && (s === "factory:in-review" || s === "factory:in-test" || s === "factory:ready-to-ship")) {
     return { word: role.word, text: `Waiting for you to start the ${role.noun}` };
@@ -107,9 +110,13 @@ export function BuildBoard({ data, past = false }: { data: EpicWorkspace; past?:
 
   return (
     <>
-      {stopped.map((w) => (
-        <NeedsAnswer key={w.t.id} task={w.t} epicId={data.epic.id} />
-      ))}
+      {stopped.map((w) =>
+        w.t.state !== "factory:blocked" && w.t.halt ? (
+          <HaltedTask key={w.t.id} task={w.t} halt={w.t.halt} epicId={data.epic.id} />
+        ) : (
+          <NeedsAnswer key={w.t.id} task={w.t} epicId={data.epic.id} />
+        ),
+      )}
 
       <section className="card" aria-labelledby="tasks">
         <div className="spread">
@@ -129,7 +136,13 @@ export function BuildBoard({ data, past = false }: { data: EpicWorkspace; past?:
               <span className="task-n">{i + 1}</span>
               <span className="task-title">
                 {plainTitle(t.title)}
+                {t.repo && t.repo !== data.repo.fullName && (
+                  <span className="task-after task-repo">
+                    In <RepoChip fullName={t.repo} />
+                  </span>
+                )}
                 {word === "waiting-on" && <span className="task-after">After {namesOf(t.blockedBy.filter((d) => d.open))}</span>}
+                {word === "stopped" && t.state !== "factory:blocked" && t.halt && <span className="task-after">{haltLine(t.halt)}</span>}
               </span>
               {(() => {
                 const chip = `stage-chip ${word === "done" ? "done" : word === "stopped" ? "halt" : word === "waiting-start" || ROLE_START_WORDS.includes(word) ? "decide" : IN_FLIGHT_WORDS.includes(word) ? "wait" : ""}`;
@@ -169,7 +182,13 @@ export function BuildBoard({ data, past = false }: { data: EpicWorkspace; past?:
       <section className="card">
         <h2>Your decision</h2>
         {stopped.length > 0 ? (
-          <p className="need">You need to: answer the question{stopped.length === 1 ? "" : "s"} above. Nothing else waits on you here.</p>
+          stopped.every((w) => w.t.state === "factory:blocked") ? (
+            <p className="need">You need to: answer the question{stopped.length === 1 ? "" : "s"} above. Nothing else waits on you here.</p>
+          ) : (
+            <p className="need">
+              You need to: see to the {stopped.length === 1 ? "stopped task" : `${stopped.length} stopped tasks`} above. The factory will not move {stopped.length === 1 ? "it" : "them"} on by itself.
+            </p>
+          )
         ) : data.expedite.on ? (
           <p className="need">Nothing waits on you. The factory runs it through to the staging release, and asks you once: to release it to staging.</p>
         ) : toStart > 0 ? (
@@ -330,6 +349,104 @@ function NeedsAnswer({ task, epicId }: { task: Task; epicId: string }) {
             </Link>
           </div>
           <p className="muted">Your reply posts to the conversation on GitHub.</p>
+        </div>
+      )}
+      {failure && <p className="decision-failure">{failure}</p>}
+    </section>
+  );
+}
+
+/** The reader's word for the role a repeat stop names. */
+function haltNoun(role: string | null): string {
+  const nouns: Record<string, string> = { release: "merge", reviewer: "review", qa: "test", implementer: "build" };
+  return role ? (nouns[role] ?? "work") : "work";
+}
+
+/** One short line under the task's title: why it is not moving. */
+export function haltLine(halt: NonNullable<Task["halt"]>): string {
+  if (halt.kind === "repeat-stop") return `The factory stopped re-running the ${haltNoun(halt.role)}: its last runs changed nothing.`;
+  return `Its pull request goes to ${halt.base}, not to this item's branch.`;
+}
+
+/**
+ * A task the factory will not move on by itself, though its label says it
+ * is on its way: the orchestrator stopped re-running a role that changed
+ * nothing (`<!-- factory-repeat-stop -->`), or the task's pull request goes
+ * to another branch than the item's, so the merge onto the item never comes.
+ * Either way a person has to act, and the board says what.
+ */
+function HaltedTask({ task, halt, epicId }: { task: Task; halt: NonNullable<Task["halt"]>; epicId: string }) {
+  const qc = useQueryClient();
+  const [body, setBody] = useState("");
+  const [failure, setFailure] = useState<string | null>(null);
+  const reply = useMutation({
+    mutationFn: () => api.post(`/api/issues/${task.id}/reply`, { body: body.trim() }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["epic", epicId] }),
+    onError: (e) => setFailure(e instanceof ApiError ? e.message : "That did not go through. Try again."),
+  });
+  const headingId = `halt-${task.id}`;
+  if (halt.kind === "off-epic") {
+    return (
+      <section className="card needs-answer" aria-labelledby={headingId}>
+        <h2 id={headingId}>Needs you</h2>
+        <p className="muted wrap-anywhere">{plainTitle(task.title)}</p>
+        <p className="need wrap-anywhere">
+          You need to: move its pull request onto the item's branch, or merge it yourself. It goes to {halt.base}, so the factory will not merge it with the
+          rest of the item.
+        </p>
+        <div className="decision-actions">
+          {halt.prUrl && (
+            <a href={halt.prUrl} target="_blank" rel="noreferrer" className="button">
+              Open the pull request
+            </a>
+          )}
+          <a href={task.htmlUrl} target="_blank" rel="noreferrer" className="button">
+            Read the conversation
+          </a>
+        </div>
+      </section>
+    );
+  }
+  const noun = haltNoun(halt.role);
+  const several = halt.questions.length > 1;
+  const step = task.nextStep?.startRole ? { ...task.nextStep, automatic: false, startLabel: `Start the ${noun} again` } : null;
+  return (
+    <section className="card needs-answer" aria-labelledby={headingId}>
+      <h2 id={headingId}>Needs you</h2>
+      <p className="muted wrap-anywhere">{plainTitle(task.title)}</p>
+      <p className="need">
+        You need to: {halt.questions.length ? `answer what it asked` : "do what its last comment asks"}, then start the {noun} again. The factory ran it twice and
+        nothing changed, so it will not start it by itself.
+      </p>
+      {several ? (
+        <ol className="question" aria-label="Questions for you">
+          {halt.questions.map((q, i) => (
+            <li key={i}>{q}</li>
+          ))}
+        </ol>
+      ) : halt.questions.length === 1 ? (
+        <blockquote className="question">{halt.questions[0]}</blockquote>
+      ) : null}
+      {reply.isSuccess ? (
+        <p className="muted">Sent. Now start the {noun} again.</p>
+      ) : (
+        <div className="decision-reply">
+          <label htmlFor={`reply-${task.id}`}>Your answer</label>
+          <textarea id={`reply-${task.id}`} rows={3} value={body} onChange={(e) => setBody(e.target.value)} />
+          <div className="decision-actions">
+            <button type="button" disabled={!body.trim() || reply.isPending} onClick={() => reply.mutate()}>
+              {reply.isPending ? "Sending…" : "Reply"}
+            </button>
+            <a href={task.htmlUrl} target="_blank" rel="noreferrer" className="button">
+              Read the conversation
+            </a>
+          </div>
+          <p className="muted">Your reply posts to the conversation on GitHub. It does not start anything.</p>
+        </div>
+      )}
+      {step && (
+        <div className="decision-actions">
+          <StartRoleButton issueId={task.id} step={step} />
         </div>
       )}
       {failure && <p className="decision-failure">{failure}</p>}

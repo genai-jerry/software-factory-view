@@ -59,6 +59,7 @@ import { attachmentAssetId, fetchGitHubMedia, fetchSignedMedia, isGitHubMediaUrl
 import { fetchActiveRuns } from "../orchestrator-dispatch.js";
 import { extractQuestions } from "../questions.js";
 import { renderMarkdown } from "../render.js";
+import { loadEpicQuestions, loadTaskHalts } from "../stalls.js";
 import { countThreadEntries } from "../threads.js";
 
 /** Read surface. Every query is scoped to the caller's orgs at the data layer. */
@@ -407,6 +408,23 @@ export function registerReadRoutes(app: FastifyInstance, deps: AppDeps): void {
         : []
       ).map((r) => [r.id, r.fullName]),
     );
+    // What the epic is quietly stuck on: a question on the epic nobody
+    // labelled blocked, and tasks the factory stopped on or cannot merge.
+    const taskHalts = await loadTaskHalts(
+      deps,
+      { id: epic.id, repoId: repo.id, number: epic.number },
+      codeAndCaseRows
+        .filter((t) => t.kind !== "test")
+        .map((t) => ({
+          id: t.id,
+          repoId: t.repoId,
+          number: t.number,
+          open: t.state === "open",
+          factoryState: t.factoryState,
+          running: t.labels.includes(IN_PROGRESS_LABEL),
+        })),
+    );
+    const epicQuestions = epic.state === "open" ? await loadEpicQuestions(deps, epic.id) : null;
     const epicLive = epic.state === "open" && epic.labels.includes(IN_PROGRESS_LABEL);
     const anyRunning = epicLive || codeAndCaseRows.some((t) => t.state === "open" && t.labels.includes(IN_PROGRESS_LABEL));
     const activeRuns = anyRunning ? await fetchActiveRuns(deps.cfg) : new Map();
@@ -458,6 +476,10 @@ export function registerReadRoutes(app: FastifyInstance, deps: AppDeps): void {
         // A run live on the epic itself (intake, planner, architect, release…),
         // with the orchestrator's word for it when it can say.
         running: epicLive ? { role: epicRun?.role ?? null, runId: epicRun?.id ?? null } : null,
+        // The factory's newest comment on the epic asks a person something
+        // (`Questions for you:`) and no person has answered since — whether
+        // or not the epic carries `factory:blocked`.
+        openQuestions: epicQuestions,
       },
       /**
        * The toggle's whole state: on/off from the label, whether it may be
@@ -527,6 +549,9 @@ export function registerReadRoutes(app: FastifyInstance, deps: AppDeps): void {
               runId: run?.id ?? null,
             };
           })(),
+          // Why a task that looks like it is moving is not: the factory
+          // stopped re-running it, or its PR is not on the epic's branch.
+          halt: taskHalts.get(t.id) ?? null,
         };
       }),
       rollup,
