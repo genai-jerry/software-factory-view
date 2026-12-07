@@ -14,6 +14,7 @@ vi.mock("../api.js", async (importOriginal) => ({
 const { api, ApiError } = await import("../api.js");
 const { ReleaseBoard } = await import("./ReleaseBoard.js");
 const { BuildBoard, taskWord } = await import("./BuildBoard.js");
+const { EpicQuestions } = await import("../components/EpicQuestions.js");
 
 /**
  * Release (board 8) and Build (board 6). Two things are pinned: shipping
@@ -338,5 +339,91 @@ describe("BuildBoard", () => {
     const list = await within(card).findByRole("list", { name: "Questions for you" });
     expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Allow one more round, or take the fix yourself?", "Keep the move message?"]);
     expect(within(card).getByText(/answer the factory's questions\./)).toBeInTheDocument();
+  });
+});
+
+/**
+ * 6 Dec 2026: a task in another repo said "Waiting for the merge" for hours.
+ * The factory had stopped re-running its release, and its pull request went
+ * to staging, not the item's branch; the Dispatcher's questions on the item
+ * showed nowhere because the item was never labelled blocked.
+ */
+describe("what an item is stuck on", () => {
+  const mergeStep = { who: "the factory", how: "", startRole: "release" as const, startLabel: "Start the Release Manager", waitsOnPerson: false, automatic: true };
+  const stopped = task({
+    id: "s1",
+    number: 44,
+    title: "task(1190): simulator — call scripts for wrong number and disqualify",
+    state: "factory:ready-to-ship",
+    repo: "genai-jerry/beacon-voice",
+    nextStep: mergeStep,
+    halt: { kind: "repeat-stop", role: "release", questions: ["Create the item's branch in beacon-voice?"], at: "2026-12-06T08:00:00Z" },
+  });
+  const offEpic = task({
+    id: "o1",
+    number: 45,
+    title: "task(1190): voice prompt copy",
+    state: "factory:ready-to-ship",
+    repo: "genai-jerry/beacon-voice",
+    nextStep: mergeStep,
+    halt: { kind: "off-epic", base: "staging", prUrl: "https://github.com/genai-jerry/beacon-voice/pull/7" },
+  });
+  const home = task({ id: "h1", number: 1191, title: "task(1190): API accepts disqualify", state: "factory:on-epic", repo: "genai-jerry/beacon-whatsapp" });
+
+  it("says a stopped task is stopped, not waiting for the merge", () => {
+    expect(taskWord(stopped)).toEqual({ word: "stopped", text: "Stopped · needs you" });
+    expect(taskWord(offEpic)).toEqual({ word: "stopped", text: "Stopped · needs you" });
+    expect(taskWord({ ...stopped, halt: null })).toEqual({ word: "merging", text: "Waiting for the merge" });
+  });
+
+  it("asks the reader to answer and start the merge again when the factory stopped re-running it", async () => {
+    vi.mocked(api.post).mockResolvedValue({ ok: true, role: "release", detail: "run queued" });
+    renderIn(<BuildBoard data={epic({ state: "factory:design-approved" }, [stopped])} />);
+    expect(screen.getByText("The factory stopped re-running the merge: its last runs changed nothing.")).toBeInTheDocument();
+    const card = screen.getByRole("region", { name: "Needs you" });
+    expect(within(card).getByText("simulator — call scripts for wrong number and disqualify")).toBeInTheDocument();
+    expect(within(card).getByText("Create the item's branch in beacon-voice?")).toBeInTheDocument();
+    expect(screen.getByText(/You need to: see to the stopped task above/)).toBeInTheDocument();
+    expect(within(card).queryByText(/#44/)).toBeNull();
+    await userEvent.type(within(card).getByLabelText("Your answer"), "Yes, create it.");
+    await userEvent.click(within(card).getByRole("button", { name: "Reply" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/issues/s1/reply", { body: "Yes, create it." }));
+    await userEvent.click(within(card).getByRole("button", { name: "Start the merge again" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/issues/s1/start-role", { role: "release" }));
+  });
+
+  it("says a green task's pull request is not on the item's branch", () => {
+    renderIn(<BuildBoard data={epic({ state: "factory:design-approved" }, [offEpic])} />);
+    expect(screen.getByText("Its pull request goes to staging, not to this item's branch.")).toBeInTheDocument();
+    const card = screen.getByRole("region", { name: "Needs you" });
+    expect(within(card).getByRole("link", { name: "Open the pull request" })).toHaveAttribute("href", "https://github.com/genai-jerry/beacon-voice/pull/7");
+    expect(screen.queryByText("Waiting for the merge")).toBeNull();
+  });
+
+  it("names the repo of a task that lives in another repo, and only then", () => {
+    const { container } = renderIn(<BuildBoard data={epic({ state: "factory:design-approved" }, [home, { ...offEpic, halt: null }])} />);
+    const repoLines = [...container.querySelectorAll(".task-repo")].map((e) => e.textContent);
+    expect(repoLines).toEqual(["In beacon-voice"]);
+  });
+
+  it("shows the factory's open questions on the item and replies as the reader", async () => {
+    vi.mocked(api.post).mockResolvedValue({ ok: true });
+    const data = epic({
+      state: "factory:design-approved",
+      openQuestions: { questions: ["Should the voice task wait for the API task?", "Is staging the right base?"], at: "2026-12-06T08:00:00Z", htmlUrl: "https://gh/c/1" },
+    });
+    renderIn(<EpicQuestions data={data} />);
+    const card = screen.getByRole("region", { name: "Needs an answer" });
+    const list = within(card).getByRole("list", { name: "Questions for you" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    await userEvent.type(within(card).getByLabelText("Your answer"), "1. Yes. 2. No, make the branch.");
+    await userEvent.click(within(card).getByRole("button", { name: "Reply" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/issues/e1/reply", { body: "1. Yes. 2. No, make the branch." }));
+    expect(await within(card).findByText(/Sent\./)).toBeInTheDocument();
+  });
+
+  it("shows nothing when the item has no open question", () => {
+    const { container } = renderIn(<EpicQuestions data={epic({ openQuestions: null })} />);
+    expect(container.querySelector(".needs-answer")).toBeNull();
   });
 });

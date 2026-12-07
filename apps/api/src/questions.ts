@@ -21,7 +21,12 @@ export function visiblePart(body: string | null | undefined): string {
     .replace(/<!--[\s\S]*?-->/g, " ");
 }
 
-export function extractQuestions(body: string | null | undefined, limit = MAX_QUESTIONS): string[] {
+/**
+ * Only the `**Questions for you:**` list — no fallback to lines that happen
+ * to end in a question mark. For a comment that is not a stop (the epic's
+ * Dispatcher note, say), a stray "?" is not a question put to anyone.
+ */
+export function extractListedQuestions(body: string | null | undefined, limit = MAX_QUESTIONS): string[] {
   const lines = visiblePart(body).split("\n");
   for (let i = 0; i < lines.length; i++) {
     const m = HEAD.exec(lines[i]!);
@@ -38,6 +43,13 @@ export function extractQuestions(body: string | null | undefined, limit = MAX_QU
     }
     if (out.length) return out.slice(0, limit);
   }
+  return [];
+}
+
+export function extractQuestions(body: string | null | undefined, limit = MAX_QUESTIONS): string[] {
+  const listed = extractListedQuestions(body, limit);
+  if (listed.length) return listed;
+  const lines = visiblePart(body).split("\n");
   const out: string[] = [];
   for (const line of lines) {
     const s = line.replace(LEAD, "").trim().replace(/^\*+|\*+$/g, "").trim();
