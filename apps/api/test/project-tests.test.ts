@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app.js";
 import type { AppDeps } from "../src/context.js";
 import { retainOrchestratorSecret } from "../src/orchestrator-secrets.js";
+import { epicTitle } from "../src/routes/project-tests.js";
 import { readTestsProposal, settlePendingAnswers, splitMocks, testsWorkBody } from "../src/routes/shape.js";
 import { TESTS_INSTRUCTIONS } from "../src/shape-prompts.js";
 
@@ -233,14 +234,16 @@ describe("GET /api/tests", () => {
     const [first, second, third] = body.epics[0]!.cases;
     expect(first).toMatchObject({
       title: "A missed call gets a text",
-      caseId: "ST-1",
       status: "failed",
       execution: { kind: "simulated" },
-      simulated: { result: "failed", run: 41, failures: ["step 2: no text sent"] },
+      simulated: { result: "failed", run: 41 },
       scenario: "9-st-1",
-      scenarioPath: "beacon/sim/scenarios/9-st-1.json",
       runnable: true,
     });
+    expect(typeof first!.updatedAt).toBe("string");
+    // The list stays light: links, labels, scenario paths and failing steps are on the single test.
+    for (const k of ["htmlUrl", "state", "caseId", "scenarioPath"]) expect(first).not.toHaveProperty(k);
+    expect(first!.simulated).not.toHaveProperty("failures");
     expect(second).toMatchObject({ status: "ready", scenario: "9-st-2", runnable: true });
     expect(third).toMatchObject({ status: "ready", execution: { kind: "manual", reason: "real audio" }, scenario: null, runnable: false });
     expect(body.epics[1]!.cases[0]).toMatchObject({ status: "passed", runnable: false, scenario: null });
@@ -256,6 +259,17 @@ describe("GET /api/tests", () => {
     stub(BASE);
     const res = await app.inject({ method: "GET", url: `/api/tests?project=${id.project}`, headers: { cookie: viewerCookie } });
     expect((res.json() as Tests).canRun).toBe(false);
+  });
+});
+
+describe("epic titles", () => {
+  it("drop the factory prefix and any quotes or stray punctuation around the words", () => {
+    expect(epicTitle("feat(9): Missed calls get a text")).toBe("Missed calls get a text");
+    expect(epicTitle('feat(12): "Automatic detection of spammed lines')).toBe("Automatic detection of spammed lines");
+    expect(epicTitle("feat(12): “Quoted idea”")).toBe("Quoted idea");
+    expect(epicTitle("'Leads page' -")).toBe("Leads page");
+    expect(epicTitle("Don't drop inner quotes")).toBe("Don't drop inner quotes");
+    expect(epicTitle('""')).toBe('""');
   });
 });
 

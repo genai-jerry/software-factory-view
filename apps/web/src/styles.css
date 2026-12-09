@@ -1907,6 +1907,21 @@ ol.run-events li > span { min-width: 0; }
 .tests-filters input { flex: 1 1 12rem; min-width: 0; }
 .tests-filters select { width: auto; max-width: 100%; min-height: var(--target); }
 .tests-epic h2 { font-size: 1.05rem; margin: 0 0 0.25rem; }
+.tests-epics { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }
+.tests-epics .card { margin: 0; }
+.tests-epic-head {
+  display: flex; gap: 0.5rem; align-items: flex-start; width: 100%; text-align: left;
+  background: none; border: 0; padding: 0; min-height: var(--target); font: inherit; font-weight: 600; font-size: 1.02rem; color: var(--text); cursor: pointer;
+}
+.tests-epic-head:hover .tests-epic-title { color: var(--accent); }
+.tests-epic-caret { flex: none; width: 1rem; color: var(--text-dim); }
+.tests-epic-title { flex: 1 1 auto; min-width: 0; }
+.tests-epic-meta { margin: 0.15rem 0 0 1.5rem; }
+.tests-epic-actions { margin: 0.6rem 0 0; }
+.tests-more { margin-top: 0.5rem; }
+.tests-row-epic { font-size: 0.85rem; margin-top: 0.15rem; }
+.tests-pager { margin-top: 0.75rem; justify-content: center; }
+@media (max-width: 767px) { .tests-epic-meta { margin-left: 0; } }
 .tests-list { list-style: none; padding: 0; margin: 0.5rem 0 0; }
 .tests-row { display: flex; align-items: flex-start; gap: 0.6rem; padding: 0.5rem 0; border-top: 1px solid var(--border); }
 .tests-row > input[type="checkbox"] { margin-top: 0.3rem; flex: none; width: auto; }

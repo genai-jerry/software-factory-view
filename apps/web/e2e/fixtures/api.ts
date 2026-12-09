@@ -864,7 +864,7 @@ const testRuns: SimTestRun[] = [
 const testCaseView: TestCaseView = {
   project: testsView.project,
   epic: { id: IDS.epic, title: "Payment reminders", htmlUrl: null, plan: null },
-  case: testsView.epics[0]!.cases[0]!,
+  case: testsView.epics[0]!.cases[0]! as TestCaseRow,
   bodyHtml: "<p>The steps are in the test plan.</p>",
   history: [{ author: "factory-bot", isAgent: true, at: when, htmlUrl: "", bodyHtml: "<p>Failed in the simulated environment.</p>" }],
   scenario: { name: "9-st-1", path: "beacon/sim/scenarios/9-st-1.json", ref: "staging", content: JSON.stringify({ name: "9-st-1", covers: [`${LONG_REPO}#9 ST-1`] }) },

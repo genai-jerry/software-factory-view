@@ -32,7 +32,8 @@ describe("the phone checks' route list", () => {
   it("gives each route a concrete URL that matches its path", () => {
     for (const r of ROUTES) {
       const pattern = new RegExp(`^${r.path.replace(/:[^/]+/g, "[^/]+")}$`);
-      expect(r.url, r.path).toMatch(pattern);
+      // A query string sets the view (an opened group, say) and is not part of the path.
+      expect(r.url.split("?")[0], r.path).toMatch(pattern);
     }
   });
 });
