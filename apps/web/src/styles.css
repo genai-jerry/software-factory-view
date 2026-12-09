@@ -1897,3 +1897,32 @@ ol.run-events li > span { min-width: 0; }
   .tool-header-name, .tool-header-value { flex-basis: 100%; }
   .model-slot { flex-basis: 100%; }
 }
+
+/* Compass → Tests: a project's system tests, one test, the talk and the runs. */
+.tests-page h1 { overflow-wrap: anywhere; }
+.tests-project { display: flex; gap: 0.4rem; align-items: center; margin: 0.5rem 0; }
+.tests-project select { width: auto; max-width: 100%; min-height: var(--target); }
+.tests-counts { margin: 0.75rem 0 0.25rem; }
+.tests-filters { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0 1rem; }
+.tests-filters input { flex: 1 1 12rem; min-width: 0; }
+.tests-filters select { width: auto; max-width: 100%; min-height: var(--target); }
+.tests-epic h2 { font-size: 1.05rem; margin: 0 0 0.25rem; }
+.tests-list { list-style: none; padding: 0; margin: 0.5rem 0 0; }
+.tests-row { display: flex; align-items: flex-start; gap: 0.6rem; padding: 0.5rem 0; border-top: 1px solid var(--border); }
+.tests-row > input[type="checkbox"] { margin-top: 0.3rem; flex: none; width: auto; }
+.tests-row-main { flex: 1 1 auto; min-width: 0; }
+.tests-row .meta, .tests-page .meta { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 0.3rem; font-size: 0.85rem; }
+.tests-row > button { flex: none; }
+.tests-last { color: var(--text-dim); }
+.tests-last.failed, .tests-fail { color: var(--red); }
+.tests-pass { color: var(--green); }
+.tests-runbar {
+  position: sticky; bottom: 0.5rem; z-index: 2; display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center;
+  padding: 0.6rem 0.75rem; margin: 0.75rem 0; background: var(--bg-panel); border: 1px solid var(--accent); border-radius: var(--radius);
+}
+.tests-scenario { max-height: 24rem; font-size: 0.8rem; }
+.tests-runs, .tests-history { list-style: none; padding: 0; margin: 0; }
+.tests-run, .tests-history > li { padding: 0.5rem 0; border-top: 1px solid var(--border); }
+.tests-run-cases { margin: 0.3rem 0 0; padding-left: 1.2rem; }
+.tests-chat .shape-messages { min-height: 0; max-height: 60vh; }
+.tests-chat .shape-suggestions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0; }

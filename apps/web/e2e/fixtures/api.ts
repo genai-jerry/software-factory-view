@@ -34,7 +34,11 @@ import type {
   SetupStatus,
   ShapeConversation,
   ShapeConversationSummary,
+  SimTestRun,
   TaskRollup,
+  TestCaseRow,
+  TestCaseView,
+  TestsView,
   ThreadDetail,
 } from "../../src/types.js";
 
@@ -51,6 +55,7 @@ export const IDS = {
   investigate: "inv-1",
   thread: "thread-1",
   plannerItem: "pi-1",
+  testCase: "case-1",
 } as const;
 
 export const LONG_REPO = "acme/a-really-long-repository-name-that-will-not-fit-on-a-phone";
@@ -797,6 +802,76 @@ const plannerComments: PlannerComment[] = [
   },
 ];
 
+const testCase = (over: Partial<TestCaseRow> & { id: string; title: string }): TestCaseRow => ({
+  caseId: "ST-1",
+  status: "ready",
+  open: true,
+  state: "factory:manual-test",
+  execution: { kind: "simulated" },
+  simulated: null,
+  repo: LONG_REPO,
+  htmlUrl: "https://github.com/acme/api/issues/21",
+  epicId: IDS.epic,
+  scenario: "9-st-1",
+  scenarioPath: "beacon/sim/scenarios/9-st-1.json",
+  runnable: true,
+  ...over,
+});
+
+const testsView: TestsView = {
+  project: { id: "p1", name: "A project with a fairly long name for a phone", orgId: IDS.org },
+  repos: [
+    {
+      id: "r1",
+      fullName: LONG_REPO,
+      stagingBranch: "staging",
+      defaultBranch: "main",
+      sim: { runRepo: "acme/infra", statusContext: "acme/sim-scenarios", pack: "beacon/sim/scenarios", workflow: "sim-scenarios.yml", reportArtifact: "sim-scenarios-report" },
+    },
+  ],
+  epics: [
+    {
+      id: IDS.epic,
+      title: "Payment reminders",
+      repo: LONG_REPO,
+      htmlUrl: null,
+      open: true,
+      plan: null,
+      cases: [
+        testCase({ id: IDS.testCase, title: "A reminder that is already late goes out at once", status: "failed", simulated: { run: 41, sha: "abc1234", runUrl: null, result: "failed", failures: ["step 2"] } }),
+        testCase({ id: "case-2", title: "The reminder reads well to a customer", execution: { kind: "manual", reason: "a person judges the words" }, scenario: null, scenarioPath: null, runnable: false }),
+      ],
+    },
+  ],
+  simError: null,
+  canRun: true,
+};
+
+const testRuns: SimTestRun[] = [
+  {
+    id: "str-1",
+    by: "a-person-with-a-long-github-login",
+    at: when,
+    scenarios: [{ name: "9-st-1", caseIssueId: IDS.testCase, title: "A reminder that is already late goes out at once" }],
+    status: "completed",
+    conclusion: "failure",
+    runUrl: "https://github.com/acme/infra/actions/runs/601",
+    results: [{ name: "9-st-1", result: "fail", failures: [`step 2: expected one reminder, got ${"a-very-long-unbroken-value-".repeat(4)}`] }],
+    error: null,
+  },
+];
+
+const testCaseView: TestCaseView = {
+  project: testsView.project,
+  epic: { id: IDS.epic, title: "Payment reminders", htmlUrl: null, plan: null },
+  case: testsView.epics[0]!.cases[0]!,
+  bodyHtml: "<p>The steps are in the test plan.</p>",
+  history: [{ author: "factory-bot", isAgent: true, at: when, htmlUrl: "", bodyHtml: "<p>Failed in the simulated environment.</p>" }],
+  scenario: { name: "9-st-1", path: "beacon/sim/scenarios/9-st-1.json", ref: "staging", content: JSON.stringify({ name: "9-st-1", covers: [`${LONG_REPO}#9 ST-1`] }) },
+  canRun: true,
+  runs: testRuns,
+};
+
 /** Every recorded answer, by path (and, where it matters, query). */
 export const answers: Record<string, unknown> = {
   "/api/me": me,
@@ -861,6 +936,11 @@ export const answers: Record<string, unknown> = {
   },
   "/api/environments": environments,
   "/api/sim-runs": { sims: [] },
+  "/api/tests": testsView,
+  "/api/tests/runs": { runs: testRuns },
+  [`/api/tests/cases/${IDS.testCase}`]: testCaseView,
+  "/api/shape?kind=tests&caseId=none&projectId=p1": { conversations: [] },
+  [`/api/shape?kind=tests&caseId=${IDS.testCase}`]: { conversations: [] },
   "/api/blocked": { issues: [] },
   "/api/me/telegram": { enabled: true, botUsername: "compass_factory_bot", linked: false },
   [`/api/orgs/${IDS.org}/tools`]: tools,

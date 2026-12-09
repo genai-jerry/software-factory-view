@@ -3,14 +3,16 @@ import { mcpPayloadFor } from "../mcp-servers.js";
 import { sourcesBlock } from "@console/insight";
 import { issues, movePlannerStatus, plannerComments, plannerItems, projects, repos, shapeAttachments, shapeConversations, shapeMessages, users } from "@console/db";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, notInArray } from "drizzle-orm";
+import { auditLog } from "@console/db";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Db } from "@console/db";
-import { canWrite, orgRole, requireAuth, type AppDeps, type RequestCtx } from "../context.js";
+import { canWrite, orgRole, requireAuth, userClient, type AppDeps, type RequestCtx } from "../context.js";
 import { isUuid, plannerGrounding } from "./planner.js";
 import { ASK_GONE, askOrchestrator, fetchAsk, isAskState, submitAsk, type AskAnswer, type AskBody, type OrchestratorProxyError } from "../orchestrator-dispatch.js";
 import { renderMarkdown } from "../render.js";
 import { requirementBody } from "../openspec-draft.js";
-import { INVESTIGATE_INSTRUCTIONS, INVESTIGATE_SPEC_INSTRUCTIONS, SHAPE_INSTRUCTIONS, SPEC_INSTRUCTIONS } from "../shape-prompts.js";
+import { INVESTIGATE_INSTRUCTIONS, INVESTIGATE_SPEC_INSTRUCTIONS, SHAPE_INSTRUCTIONS, SPEC_INSTRUCTIONS, TESTS_INSTRUCTIONS } from "../shape-prompts.js";
+import { caseTitle, epicNumberOfTitle, loadProjectTests, type ProjectTests } from "./project-tests.js";
 import { openWorkIssue } from "./activity.js";
 import { artifactSources, claudeTokenFor } from "./qa.js";
 import { askModels } from "../model-settings.js";
@@ -180,9 +182,12 @@ export interface RepoProposal {
  */
 export const SHAPE_INSTRUCTIONS_VERSION = createHash("sha256").update(SHAPE_INSTRUCTIONS).digest("hex").slice(0, 10);
 export const INVESTIGATE_INSTRUCTIONS_VERSION = createHash("sha256").update(INVESTIGATE_INSTRUCTIONS).digest("hex").slice(0, 10);
+export const TESTS_INSTRUCTIONS_VERSION = createHash("sha256").update(TESTS_INSTRUCTIONS).digest("hex").slice(0, 10);
 
-type Kind = "shape" | "investigate";
-const versionOf = (kind: Kind) => (kind === "investigate" ? INVESTIGATE_INSTRUCTIONS_VERSION : SHAPE_INSTRUCTIONS_VERSION);
+type Kind = "shape" | "investigate" | "tests";
+const versionOf = (kind: Kind) =>
+  kind === "investigate" ? INVESTIGATE_INSTRUCTIONS_VERSION : kind === "tests" ? TESTS_INSTRUCTIONS_VERSION : SHAPE_INSTRUCTIONS_VERSION;
+const kindOf = (raw: unknown): Kind => (raw === "investigate" ? "investigate" : raw === "tests" ? "tests" : "shape");
 
 export function storedSession(session: string, kind: Kind = "shape"): string {
   return `${versionOf(kind)}:${session}`;
@@ -232,18 +237,62 @@ export function readWorkProposal(raw: string): WorkProposal | null {
   }
 }
 
+/** New system test cases the Tests chat proposed (TESTS_INSTRUCTIONS); Compass opens them as work on a button. */
+export interface TestsProposal {
+  title: string;
+  repo: string | null;
+  change: string | null;
+  cases: Array<{ title: string; preconditions: string | null; steps: string[]; expected: string | null; simulated: boolean }>;
+}
+
+const clip = (v: unknown, n: number): string => (typeof v === "string" ? v.trim().slice(0, n) : "");
+
+/** A ```add-tests block: JSON, checked; anything else is no proposal. */
+export function readTestsProposal(raw: string): TestsProposal | null {
+  try {
+    const j = JSON.parse(raw) as Record<string, unknown>;
+    const cases = (Array.isArray(j.cases) ? j.cases : [])
+      .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === "object")
+      .map((c) => ({
+        title: clip(c.title, 200),
+        preconditions: clip(c.preconditions, 1_000) || null,
+        steps: (Array.isArray(c.steps) ? c.steps : []).map((x) => clip(x, 500)).filter(Boolean).slice(0, 20),
+        expected: clip(c.expected, 1_000) || null,
+        simulated: c.simulated === true,
+      }))
+      .filter((c) => c.title)
+      .slice(0, 8);
+    if (cases.length === 0) return null;
+    const repo = clip(j.repo, 140);
+    return {
+      title: clip(j.title, 120) || `Add ${cases.length === 1 ? "a system test" : "system tests"}: ${cases[0]!.title}`.slice(0, 120),
+      repo: /^[\w.-]+\/[\w.-]+$/.test(repo) ? repo : null,
+      change: clip(j.change, 200) || null,
+      cases,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function splitMocks(body: string): {
   text: string;
   mocks: Array<{ html: string }>;
   diagrams: Array<{ code: string }>;
   repoProposal: RepoProposal | null;
   workProposal: WorkProposal | null;
+  testsProposal: TestsProposal | null;
 } {
+  let testsProposal: TestsProposal | null = null;
   const mocks: Array<{ html: string }> = [];
   const diagrams: Array<{ code: string }> = [];
   let repoProposal: RepoProposal | null = null;
   let workProposal: WorkProposal | null = null;
   const text = body
+    .replace(/```add-tests[ \t]*\n([\s\S]*?)```/g, (_m, inner: string) => {
+      testsProposal = readTestsProposal(inner) ?? testsProposal;
+      return "*(The proposed tests are below — check them, then Add these tests.)*";
+    })
     .replace(/```open-as-work[ \t]*\n([\s\S]*?)```/g, (_m, inner: string) => {
       workProposal = readWorkProposal(inner) ?? workProposal;
       return "*(Ready to open as work — confirm it below.)*";
@@ -260,7 +309,7 @@ export function splitMocks(body: string): {
       diagrams.push({ code: inner.trim().slice(0, MAX_DIAGRAM_CHARS) });
       return `*(Diagram ${diagrams.length} — shown below.)*`;
     });
-  return { text: text.trim(), mocks, diagrams, repoProposal, workProposal };
+  return { text: text.trim(), mocks, diagrams, repoProposal, workProposal, testsProposal };
 }
 
 function firstLine(text: string): string {
@@ -269,8 +318,8 @@ function firstLine(text: string): string {
 }
 
 function messageDto(m: Message) {
-  const { text, mocks, diagrams, repoProposal, workProposal } =
-    m.role === "assistant" ? splitMocks(m.body) : { text: m.body, mocks: [], diagrams: [], repoProposal: null, workProposal: null };
+  const { text, mocks, diagrams, repoProposal, workProposal, testsProposal } =
+    m.role === "assistant" ? splitMocks(m.body) : { text: m.body, mocks: [], diagrams: [], repoProposal: null, workProposal: null, testsProposal: null };
   return {
     id: m.id,
     role: m.role,
@@ -280,6 +329,7 @@ function messageDto(m: Message) {
     diagrams,
     repoProposal,
     workProposal,
+    testsProposal,
     attachments: (m.attachments ?? []).map((a) => ({ ...a, url: `/api/shape/attachments/${a.id}` })),
     status: m.status,
     error: m.error,
@@ -438,7 +488,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     return db.select().from(shapeMessages).where(eq(shapeMessages.conversationId, conversationId)).orderBy(asc(shapeMessages.createdAt));
   }
 
-  app.get<{ Querystring: { repoId?: string; epicId?: string; kind?: string } }>("/api/shape", async (req, reply) => {
+  app.get<{ Querystring: { repoId?: string; epicId?: string; kind?: string; projectId?: string; caseId?: string } }>("/api/shape", async (req, reply) => {
     const ctx = await requireAuth(deps, req, reply);
     if (!ctx) return;
     const rows = await db
@@ -458,8 +508,15 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         and(
           eq(shapeConversations.userId, ctx.userId),
           inArray(shapeConversations.orgId, ctx.orgIds),
-          // Ideas and investigations are separate lists.
-          eq(shapeConversations.kind, req.query.kind === "investigate" ? "investigate" : "shape"),
+          // Ideas, investigations and test talks are separate lists.
+          eq(shapeConversations.kind, kindOf(req.query.kind)),
+          ...(req.query.projectId ? [eq(repos.projectId, req.query.projectId)] : []),
+          // A test talk is about one case, or (`none`) across the project.
+          ...(req.query.caseId === "none"
+            ? [isNull(shapeConversations.caseIssueId)]
+            : req.query.caseId
+              ? [eq(shapeConversations.caseIssueId, req.query.caseId)]
+              : []),
           ...(req.query.repoId ? [eq(shapeConversations.repoId, req.query.repoId)] : []),
           ...(req.query.epicId ? [eq(shapeConversations.epicIssueId, req.query.epicId)] : []),
         ),
@@ -478,6 +535,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         hasSpec: Boolean(conv.spec),
         issueUrl: conv.issueUrl,
         plannerItemId: conv.plannerItemId,
+        caseId: conv.caseIssueId,
         epic: conv.epicIssueId && epicNumber !== null ? { id: conv.epicIssueId, number: epicNumber, title: epicTitle ?? "", state: epicState } : null,
       })),
     };
@@ -494,7 +552,19 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
   }
 
   app.post<{
-    Body: { repoId?: string; projectId?: string; epicId?: string; title?: string; newProduct?: boolean; orgId?: string; kind?: string; plannerItemId?: string; replace?: boolean };
+    Body: {
+      repoId?: string;
+      projectId?: string;
+      epicId?: string;
+      title?: string;
+      newProduct?: boolean;
+      orgId?: string;
+      kind?: string;
+      plannerItemId?: string;
+      replace?: boolean;
+      /** A `tests` talk about one case. */
+      caseId?: string;
+    };
   }>("/api/shape", async (req, reply) => {
     const ctx = await requireAuth(deps, req, reply);
     if (!ctx) return;
@@ -516,7 +586,45 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
       }
     }
     // An item's kind wins over the body's: a bug is investigated, an idea or a query is shaped.
-    const kind: Kind = item ? (item.kind === "bug" ? "investigate" : "shape") : req.body?.kind === "investigate" ? "investigate" : "shape";
+    const kind: Kind = item ? (item.kind === "bug" ? "investigate" : "shape") : kindOf(req.body?.kind);
+    if (kind === "tests") {
+      // About a project's tests, or one case of them: the project's repositories are checked out together.
+      let projectId = req.body?.projectId ?? "";
+      let caseRow: { id: string; title: string; repoId: string; projectId: string | null } | undefined;
+      if (req.body?.caseId) {
+        caseRow = (
+          await db
+            .select({ id: issues.id, title: issues.title, repoId: issues.repoId, projectId: repos.projectId })
+            .from(issues)
+            .innerJoin(repos, eq(repos.id, issues.repoId))
+            .where(and(eq(issues.id, req.body.caseId), eq(issues.kind, "test"), inArray(issues.orgId, ctx.orgIds)))
+            .limit(1)
+        )[0];
+        if (!caseRow) return reply.code(404).send({ error: "test case not found" });
+        projectId = caseRow.projectId ?? "";
+      }
+      const project = projectId
+        ? (await db.select().from(projects).where(and(eq(projects.id, projectId), inArray(projects.orgId, ctx.orgIds))).limit(1))[0]
+        : undefined;
+      if (!project) return reply.code(404).send({ error: "project not found" });
+      const home = caseRow?.repoId ?? (await projectRepos(project.id))[0]?.id;
+      if (!home) return reply.code(400).send({ error: "no repository in this project is set up for the factory yet" });
+      const row = (
+        await db
+          .insert(shapeConversations)
+          .values({
+            orgId: project.orgId,
+            userId: ctx.userId,
+            repoId: home,
+            scope: "project",
+            kind,
+            title: caseRow ? `About: ${caseTitle(caseRow.title)}` : `Tests: ${project.name}`,
+            caseIssueId: caseRow?.id ?? null,
+          })
+          .returning()
+      )[0]!;
+      return { id: row.id };
+    }
     if (kind === "investigate" && (req.body?.newProduct || req.body?.epicId)) {
       return reply.code(400).send({ error: "an investigation is about a running product: pick its project or repository" });
     }
@@ -639,6 +747,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         issueId: conv.issueId,
         epic: epicDto(epic),
         plannerItem: await plannerItemRef(ctx, conv.plannerItemId),
+        caseId: conv.caseIssueId,
       },
       messages: messages.map(messageDto),
     };
@@ -693,6 +802,58 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     return reply.send(Buffer.from(row.att.bytesB64, "base64"));
   });
 
+  /**
+   * What a test talk is told: which project and, for one case, which case; the
+   * project's cases as the projection holds them (the only source for what
+   * exists and how it went); and the branch to read. One case reads its epic's
+   * branch, with the epic's documents (the test plan among them) in the
+   * context; the whole project reads staging, where every assembled plan and
+   * scenario has landed.
+   */
+  async function testsContext(conv: Owned, asker: RequestCtx | null): Promise<{ header: string; inventory: string; branch: string; epic: EpicRef | null }> {
+    // The asker's GitHub sign-in reads the simulated environments; without it the list still goes, without scenarios.
+    const ctx = asker ?? ({ userId: conv.userId, login: "", orgIds: [conv.orgId], userToken: async () => "" } as RequestCtx);
+    const all: ProjectTests | null = conv.projectId
+      ? await loadProjectTests(deps, ctx, conv.projectId, asker ? userClient(deps, asker) : null).catch(() => loadProjectTests(deps, ctx, conv.projectId!, null))
+      : null;
+    const caseRow = conv.caseIssueId
+      ? (await db.select({ id: issues.id, title: issues.title, parent: issues.parentIssueId }).from(issues).where(eq(issues.id, conv.caseIssueId)).limit(1))[0]
+      : undefined;
+    const group = caseRow ? all?.epics.find((e) => e.cases.some((c) => c.id === caseRow.id)) : undefined;
+    const one = group?.cases.find((c) => c.id === caseRow?.id);
+    const epic = caseRow?.parent ? await epicRef(caseRow.parent) : null;
+    const epicNumber = caseRow ? epicNumberOfTitle(caseRow.title) : null;
+    const staging = conv.repoId
+      ? ((await db.select({ b: repos.stagingBranch }).from(repos).where(eq(repos.id, conv.repoId)).limit(1))[0]?.b ?? "staging")
+      : "staging";
+    const status = (c: ProjectTests["epics"][number]["cases"][number]) =>
+      [
+        c.status,
+        c.execution?.kind === "simulated" ? "simulated" : c.execution?.kind === "manual" ? "manual" : null,
+        c.simulated ? `last simulated run ${c.simulated.result}` : null,
+        c.scenarioPath ? `scenario ${c.repo}:${c.scenarioPath}` : null,
+      ]
+        .filter(Boolean)
+        .join(", ");
+    const lines: string[] = [];
+    for (const e of all?.epics ?? []) {
+      lines.push(`Change "${e.title}" (${e.repo}${e.plan ? `, plan ${e.plan.path}` : ", no plan in the projection"}):`);
+      for (const c of e.cases) lines.push(`- ${c.caseId ?? "case"} "${c.title}": ${status(c)}`);
+    }
+    const sims = (all?.repos ?? []).filter((r) => r.sim);
+    const simLine = sims.length
+      ? `Simulated environments: ${sims.map((r) => `${r.fullName} (scenarios in ${r.sim!.pack}, run by ${r.sim!.runRepo})`).join("; ")}.`
+      : "";
+    const inventory =
+      lines.length > 0
+        ? `The project's system test cases (state from GitHub):\n${lines.slice(0, 600).join("\n")}${simLine ? `\n\n${simLine}` : ""}`
+        : `The project has no system test cases opened yet.${simLine ? ` ${simLine}` : ""}`;
+    const header = one
+      ? `This is a conversation about one system test case: ${one.caseId ?? ""} "${one.title}" of the change "${group!.title}" in ${one.repo} (${status(one)}). Your checkout is that change's branch where it exists.`
+      : "This is a conversation about the project's system tests: what they cover, what is missing, and new cases. Your checkouts are each repository's staging branch where it exists.";
+    return { header, inventory, branch: one && epicNumber !== null ? `factory/epic-${epicNumber}` : staging, epic: one ? epic : null };
+  }
+
   type Attachment = typeof shapeAttachments.$inferSelect;
 
   /**
@@ -701,20 +862,31 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
    * resume; a failure marks the row failed with the plain reason, and the
    * person's question stays in the thread for a retry.
    */
-  async function answer(conv: Owned, assistantId: string, text: string, attachments: Attachment[], earlier: Message[], claudeToken: string): Promise<void> {
+  async function answer(
+    conv: Owned,
+    assistantId: string,
+    text: string,
+    attachments: Attachment[],
+    earlier: Message[],
+    claudeToken: string,
+    asker: RequestCtx | null = null,
+  ): Promise<void> {
     try {
       const [owner, name] = conv.repoFullName ? (conv.repoFullName.split("/") as [string, string]) : [undefined, undefined];
       const epic = await epicRef(conv.epicIssueId);
       const where = await whereItRuns(conv);
       const investigating = conv.kind === "investigate";
-      const header = investigating
+      const testing = conv.kind === "tests" ? await testsContext(conv, asker) : null;
+      const header = testing
+        ? `${where} ${testing.header}`
+        : investigating
         ? `${where} This is an investigation: the person noticed a problem in production. Your checkout is the latest default branch; the production logs, when a log tool is connected, are in your tools.`
         : !owner
         ? `${where} This is a Shape conversation: the person is shaping an idea for a new product.`
         : epic
         ? `${where} This is a Shape conversation about epic #${epic.number}, "${epic.title}" (${epic.state ?? "no state"}): the person is discussing work the factory has in progress. Your checkout is the epic's branch where it exists.`
         : `${where} This is a Shape conversation: the person is shaping an idea for this product. Your checkout is the latest default branch.`;
-      const branch = branchOf(epic);
+      const branch = testing ? testing.branch : branchOf(epic);
       // A session less than a day old is resumed: the model keeps what it
       // already read and the transcript is not sent again. Older than that,
       // or never opened, the message starts cold with the full grounding.
@@ -726,8 +898,15 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         models: await askModels(deps, conv.orgId, conv.projectId, conv.kind === "investigate" ? "investigate" : "shape"),
         // A resumed session skips the transcript it already holds, but the
         // planner item is read on every answer so new comments reach Claude (D6).
-        context: session ? await resumedContext(conv, header) : await grounding(conv, epic, earlier, header),
-        instructions: investigating ? INVESTIGATE_INSTRUCTIONS : SHAPE_INSTRUCTIONS,
+        // A test talk sends the case list every time: a case may have passed since.
+        context: testing
+          ? session
+            ? `${header}\n\n${testing.inventory}`
+            : await grounding(conv, testing.epic, earlier, `${header}\n\n${testing.inventory}`)
+          : session
+            ? await resumedContext(conv, header)
+            : await grounding(conv, epic, earlier, header),
+        instructions: investigating ? INVESTIGATE_INSTRUCTIONS : testing ? TESTS_INSTRUCTIONS : SHAPE_INSTRUCTIONS,
         claudeCodeOauthToken: claudeToken,
         // Reading a product's repos and logs takes more steps than shaping an idea.
         mode: investigating ? "investigate" : "shape",
@@ -863,7 +1042,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     const epic = await epicRef(conv.epicIssueId);
     const title = earlier.length === 0 && conv.title === "New idea" && !epic && text ? firstLine(text) : conv.title;
     await db.update(shapeConversations).set({ title, updatedAt: new Date() }).where(eq(shapeConversations.id, conv.id));
-    track(answer(conv, assistant.id, text, attachments, earlier, claudeToken), assistant.id);
+    track(answer(conv, assistant.id, text, attachments, earlier, claudeToken, ctx), assistant.id);
     return accepted(reply, assistant.id, title);
   });
 
@@ -888,7 +1067,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     const earlier = all.slice(0, at).filter((m) => m.id !== question.id);
     await db.update(shapeMessages).set({ status: "pending", error: null, body: "", askId: null }).where(eq(shapeMessages.id, failed.id));
     const text = question.body === "(an image)" ? "" : question.body;
-    track(answer(conv, failed.id, text, attachments, earlier, claudeToken), failed.id);
+    track(answer(conv, failed.id, text, attachments, earlier, claudeToken, ctx), failed.id);
     return accepted(reply, failed.id, conv.title);
   });
 
@@ -956,6 +1135,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     if (!ctx) return;
     const conv = await own(ctx, req.params.id, reply);
     if (!conv) return;
+    if (conv.kind === "tests") return reply.code(400).send({ error: "a conversation about tests opens work with Add these tests" });
     await settleStale(db, conv.id);
     if (conv.specStatus === "pending") return reply.code(409).send({ error: "The requirement is being written." });
     const messages = (await messagesOf(conv.id)).filter((m) => m.status !== "pending" && m.status !== "failed");
@@ -1022,6 +1202,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     if (!ctx) return;
     const conv = await own(ctx, req.params.id, reply);
     if (!conv) return;
+    if (conv.kind === "tests") return reply.code(400).send({ error: "a conversation about tests opens work with Add these tests" });
     const title = (req.body?.title ?? conv.title).trim();
     if (!title) return reply.code(400).send({ error: "give the work a title" });
     if (!conv.spec) return reply.code(400).send({ error: "write the requirement first" });
@@ -1142,6 +1323,124 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     }
     return { number: issue.number, htmlUrl: issue.html_url, epicId: existing?.id ?? null };
   });
+
+  /**
+   * Add these tests: the newest proposal a test talk made, opened as work in
+   * the repository the person picks (the project's). It goes in through
+   * intake like any requirement, worded so the factory adds the cases to the
+   * test plan and, where the repository runs a simulated environment, writes
+   * their scenarios. One message opens one piece of work.
+   */
+  app.post<{ Params: { id: string }; Body: { messageId?: string; repoId?: string; title?: string } }>("/api/shape/:id/tests", async (req, reply) => {
+    const ctx = await requireAuth(deps, req, reply);
+    if (!ctx) return;
+    const conv = await own(ctx, req.params.id, reply);
+    if (!conv) return;
+    if (conv.kind !== "tests") return reply.code(400).send({ error: "only a conversation about tests adds tests" });
+    if (!canWrite(await orgRole(deps, ctx, conv.orgId))) return reply.code(403).send({ error: "viewers can read the tests but not add them" });
+    const message = (await messagesOf(conv.id)).find((m) => m.id === req.body?.messageId && m.role === "assistant" && m.status === "done");
+    const proposal = message ? splitMocks(message.body).testsProposal : null;
+    if (!message || !proposal) return reply.code(404).send({ error: "no proposed tests in that answer" });
+    const choices = await projectRepos(conv.projectId);
+    const pick = choices.find((r) => r.id === req.body?.repoId) ?? choices.find((r) => r.fullName === proposal.repo);
+    if (!pick) return reply.code(400).send({ error: "pick the repository the tests belong in" });
+    const title = (req.body?.title ?? proposal.title).trim().slice(0, 120);
+    if (!title) return reply.code(400).send({ error: "give the work a title" });
+    // Claimed before filing, so a double press cannot open it twice.
+    const claim = `${conv.id}/${message.id}`;
+    const already = (
+      await db
+        .select({ payload: auditLog.payload })
+        .from(auditLog)
+        .where(and(eq(auditLog.orgId, conv.orgId), eq(auditLog.action, "tests.add"), eq(auditLog.target, claim)))
+        .limit(1)
+    )[0];
+    if (already) {
+      const url = (already.payload as { htmlUrl?: string } | null)?.htmlUrl;
+      return reply.code(409).send({ error: url ? `These tests are already open as work: ${url}` : "These tests are being opened as work. Give it a moment." });
+    }
+    await db.insert(auditLog).values({ orgId: conv.orgId, actorUserId: ctx.userId, action: "tests.add", target: claim, payload: {} });
+    let simulated: { pack: string } | null = null;
+    try {
+      const tests = conv.projectId ? await loadProjectTests(deps, ctx, conv.projectId, userClient(deps, ctx)) : null;
+      const sim = tests?.repos.find((r) => r.id === pick.id)?.sim;
+      simulated = sim ? { pack: sim.pack } : null;
+    } catch {
+      simulated = null; // the body then leaves the scenarios to the factory's own reading of the repo
+    }
+    const caseRef = conv.caseIssueId
+      ? (await db.select({ title: issues.title }).from(issues).where(eq(issues.id, conv.caseIssueId)).limit(1))[0]
+      : undefined;
+    const origin = deps.cfg.PUBLIC_ORIGIN.replace(/\/+$/, "");
+    const body = testsWorkBody(proposal, {
+      repo: pick.fullName,
+      projectName: conv.projectName,
+      simulated,
+      aboutCase: caseRef ? caseTitle(caseRef.title) : null,
+    });
+    const issue = await openWorkIssue(deps, ctx, reply, { id: pick.id, orgId: conv.orgId, fullName: pick.fullName }, {
+      title,
+      body: `${body}\n\n<!-- tests discussed in Compass: ${origin}/tests?project=${conv.projectId ?? ""}&talk=${conv.id} -->`,
+      fast: false,
+    });
+    if (!issue) {
+      await db.delete(auditLog).where(and(eq(auditLog.orgId, conv.orgId), eq(auditLog.action, "tests.add"), eq(auditLog.target, claim)));
+      return;
+    }
+    await db
+      .update(auditLog)
+      .set({ payload: { htmlUrl: issue.html_url } })
+      .where(and(eq(auditLog.orgId, conv.orgId), eq(auditLog.action, "tests.add"), eq(auditLog.target, claim)));
+    await db.update(shapeConversations).set({ updatedAt: new Date() }).where(eq(shapeConversations.id, conv.id));
+    return { htmlUrl: issue.html_url, title };
+  });
+}
+
+/**
+ * The issue a test talk's proposal opens: an ordinary requirement in the
+ * factory's form (problem, outcome, repositories, size, open questions), so
+ * intake reads it like any other, with the proposed cases spelled out.
+ */
+export function testsWorkBody(
+  p: TestsProposal,
+  opts: { repo: string; projectName: string | null; simulated: { pack: string } | null; aboutCase: string | null },
+): string {
+  const where = opts.projectName ? ` of ${opts.projectName}` : "";
+  const sim = opts.simulated;
+  const cases = p.cases.map((c, i) =>
+    [
+      `### ${i + 1}. ${c.title}`,
+      ...(c.preconditions ? [`- Preconditions: ${c.preconditions}`] : []),
+      ...(c.steps.length ? ["- Steps:", ...c.steps.map((s, n) => `  ${n + 1}. ${s}`)] : []),
+      ...(c.expected ? [`- Expected: ${c.expected}`] : []),
+      `- Execution: ${sim && c.simulated ? "simulated" : "manual"}`,
+    ].join("\n"),
+  );
+  const anySim = Boolean(sim) && p.cases.some((c) => c.simulated);
+  return [
+    "## Problem / need",
+    `The system tests${where} do not cover what is below. It came out of a discussion of the tests in Compass${opts.aboutCase ? `, about the case "${opts.aboutCase}"` : ""}. The cases are proposals: check them against the specs and the code.`,
+    "## Desired outcome",
+    [
+      `- The cases below are system test cases in ${opts.repo}: written into the test plan (\`system-tests/test-plan.md\`)${p.change ? ` of the change "${p.change}" where it is still open, else of this change` : " of this change"}, with their test data, and opened as test cases like the rest.`,
+      anySim
+        ? `- Each case marked simulated has its scenario in the simulated environment's pack (\`${sim!.pack}/\`), so the simulated run checks it; the others are manual cases.`
+        : sim
+          ? "- They are manual cases: none can be read from what the simulators receive."
+          : null,
+      "- No product behaviour changes: this adds tests only.",
+    ]
+      .filter(Boolean)
+      .join("\n"),
+    "## Proposed test cases",
+    cases.join("\n\n"),
+    "## Affected repositories",
+    `- ${opts.repo}: the test plan and test data${anySim ? ", and the scenario pack" : ""}.`,
+    "## Rough size",
+    "Small fix",
+    "## Open questions",
+    "None",
+  ].join("\n\n");
 }
 
 /** A title as markdown link text: brackets and backslashes escaped, one line. */

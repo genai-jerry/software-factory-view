@@ -65,6 +65,14 @@ describe("bottom nav", () => {
     expect(links[0]).toHaveAttribute("href", "/activity");
     expect(links[1]).toHaveTextContent("Planner");
     expect(links[1]).toHaveAttribute("href", "/planner");
+    expect(links[2]).toHaveTextContent("Tests");
+    expect(links[2]).toHaveAttribute("href", "/tests");
+  });
+
+  it("keeps Tests out of the bottom row and marks More active on a test", () => {
+    renderShell("/tests/abc");
+    expect(within(bottomNav()).queryByRole("link", { name: "Tests" })).toBeNull();
+    expect(within(bottomNav()).getByRole("button", { name: "More" })).toHaveClass("active");
   });
 
   it("marks More as active on a page reached through More", () => {
@@ -94,6 +102,14 @@ describe("side nav", () => {
     expect(names[at + 1]).toBe("Planner");
     expect(within(side).getByRole("link", { name: "Planner" })).toHaveAttribute("href", "/planner");
   });
+
+  it("puts Tests right after Planner", () => {
+    renderShell();
+    const side = document.querySelector<HTMLElement>("nav.sidenav")!;
+    const names = within(side).getAllByRole("link").map((l) => l.textContent);
+    expect(names[names.indexOf("Planner") + 1]).toBe("Tests");
+    expect(within(side).getByRole("link", { name: "Tests" })).toHaveAttribute("href", "/tests");
+  });
 });
 
 describe("isMorePage", () => {
@@ -102,6 +118,8 @@ describe("isMorePage", () => {
     expect(isMorePage("/settings")).toBe(true);
     expect(isMorePage("/planner/abc")).toBe(true);
     expect(isMorePage("/environments/abc")).toBe(true);
+    expect(isMorePage("/tests")).toBe(true);
+    expect(isMorePage("/tests/abc")).toBe(true);
     expect(isMorePage("/")).toBe(false);
     expect(isMorePage("/decisions")).toBe(false);
     expect(isMorePage("/activityx")).toBe(false);

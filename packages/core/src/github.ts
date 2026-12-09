@@ -350,6 +350,16 @@ export interface GhWorkflowRun {
   run_started_at?: string;
   created_at: string;
   updated_at: string;
+  /** Who started it; on a workflow_dispatch, the person who pressed Run. */
+  actor?: { login: string } | null;
+  path?: string;
+}
+
+export interface GhArtifact {
+  id: number;
+  name: string;
+  expired: boolean;
+  size_in_bytes?: number;
 }
 
 export interface GhRepoSummary {
@@ -522,6 +532,45 @@ export class RepoReader {
 
   async listWorkflowRuns(owner: string, repo: string, page = 1): Promise<{ workflow_runs: GhWorkflowRun[] }> {
     return (await this.req("GET", `/repos/${owner}/${repo}/actions/runs?per_page=50&page=${page}`)) as never;
+  }
+
+  /** One workflow's runs started by hand (workflow_dispatch) at or after `since` (ISO), newest first. */
+  async listDispatchedRuns(owner: string, repo: string, workflowFile: string, since: string): Promise<GhWorkflowRun[]> {
+    const q = `event=workflow_dispatch&per_page=50&created=${encodeURIComponent(`>=${since}`)}`;
+    const json = (await this.req("GET", `/repos/${owner}/${repo}/actions/workflows/${encodeURIComponent(workflowFile)}/runs?${q}`)) as {
+      workflow_runs?: GhWorkflowRun[];
+    };
+    return json.workflow_runs ?? [];
+  }
+
+  async getWorkflowRun(owner: string, repo: string, runId: number): Promise<GhWorkflowRun> {
+    return (await this.req("GET", `/repos/${owner}/${repo}/actions/runs/${runId}`)) as GhWorkflowRun;
+  }
+
+  async listRunArtifacts(owner: string, repo: string, runId: number): Promise<GhArtifact[]> {
+    const json = (await this.req("GET", `/repos/${owner}/${repo}/actions/runs/${runId}/artifacts?per_page=100`)) as { artifacts?: GhArtifact[] };
+    return json.artifacts ?? [];
+  }
+
+  /**
+   * An artifact's zip, as bytes. GitHub answers with a redirect to short-lived
+   * storage; fetch follows it and drops the Authorization header on the way,
+   * which that storage requires.
+   */
+  async downloadArtifact(owner: string, repo: string, artifactId: number): Promise<Buffer> {
+    const token = await this.tokenProvider();
+    const path = `/repos/${owner}/${repo}/actions/artifacts/${artifactId}/zip`;
+    const res = await fetch(`${this.apiUrl}${path}`, {
+      headers: {
+        accept: "application/vnd.github+json",
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "factory-console",
+        authorization: `Bearer ${token}`,
+      },
+      redirect: "follow",
+    });
+    if (res.status >= 400) throw new GitHubHttpError(res.status, "GET", path, await res.text());
+    return Buffer.from(await res.arrayBuffer());
   }
 
   /** Contents API at a specific ref; returns decoded text or null for 404. */
@@ -968,6 +1017,32 @@ export class UserClient extends RepoReader {
     inputs: Record<string, string>,
   ): Promise<void> {
     await this.req("POST", `/repos/${owner}/${repo}/actions/workflows/${workflowFile}/dispatches`, { ref, inputs });
+  }
+
+  /**
+   * dispatchWorkflow, asking GitHub to name the run it started
+   * (`return_run_details`). A GitHub that does not know the flag answers 422;
+   * the dispatch is then sent plain and the run is found afterwards. Null when
+   * GitHub named no run.
+   */
+  async dispatchWorkflowForRun(
+    owner: string,
+    repo: string,
+    workflowFile: string,
+    ref: string,
+    inputs: Record<string, string>,
+  ): Promise<{ runId: number; htmlUrl: string | null } | null> {
+    const path = `/repos/${owner}/${repo}/actions/workflows/${workflowFile}/dispatches`;
+    try {
+      const json = (await this.req("POST", path, { ref, inputs, return_run_details: true })) as
+        | { workflow_run_id?: number; html_url?: string }
+        | null;
+      return json && typeof json.workflow_run_id === "number" ? { runId: json.workflow_run_id, htmlUrl: json.html_url ?? null } : null;
+    } catch (err) {
+      if (!(err instanceof GitHubHttpError) || err.status !== 422 || !/return_run_details/i.test(err.message)) throw err;
+      await this.req("POST", path, { ref, inputs });
+      return null;
+    }
   }
 
   async createComment(owner: string, repo: string, issueNumber: number, body: string): Promise<GhComment> {

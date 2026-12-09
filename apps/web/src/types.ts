@@ -736,6 +736,8 @@ export interface ShapeMessage {
   repoProposal?: { name: string; description: string; private: boolean; project: string } | null;
   /** Claude proposed opening the idea as work; Compass asks the person to confirm it. */
   workProposal?: { title: string; fast: boolean } | null;
+  /** A test talk proposed new system test cases; Compass opens them as work on a button. */
+  testsProposal?: TestsProposal | null;
   attachments: ShapeAttachment[];
   /** An answer is written in the background: pending until it lands, failed with `error` when it did not. */
   status?: "pending" | "done" | "failed";
@@ -746,7 +748,7 @@ export interface ShapeMessage {
 export interface ShapeConversation {
   conversation: {
     id: string;
-    kind?: "shape" | "investigate";
+    kind?: "shape" | "investigate" | "tests";
     title: string;
     repoId: string | null;
     repo: string | null;
@@ -767,6 +769,8 @@ export interface ShapeConversation {
     epic?: ShapeEpicRef | null;
     /** The planner item the conversation started from (epic #210); null once the item is deleted. */
     plannerItem?: { id: string; title: string } | null;
+    /** A test talk about one case. */
+    caseId?: string | null;
   };
   messages: ShapeMessage[];
 }
@@ -930,4 +934,83 @@ export interface PlannerItemView {
   item: PlannerItem;
   comments: PlannerComment[];
   role: string | null;
+}
+
+/* ------------------------------ Compass → Tests ------------------------------ */
+
+export interface TestsProposal {
+  title: string;
+  repo: string | null;
+  change: string | null;
+  cases: Array<{ title: string; preconditions: string | null; steps: string[]; expected: string | null; simulated: boolean }>;
+}
+
+export type TestCaseStatus = "passed" | "failed" | "skipped" | "ready" | "waiting";
+
+export interface TestCaseRow {
+  id: string;
+  title: string;
+  caseId: string | null;
+  status: TestCaseStatus;
+  open: boolean;
+  state: string | null;
+  execution: SimulatedCaseExecution | null;
+  simulated: SimulatedCaseVerdict | null;
+  repo: string;
+  htmlUrl: string;
+  epicId: string | null;
+  scenario: string | null;
+  scenarioPath: string | null;
+  runnable: boolean;
+}
+
+export interface SimSettings {
+  runRepo: string;
+  statusContext: string | null;
+  pack: string;
+  workflow: string;
+  reportArtifact: string;
+}
+
+/** GET /api/tests?project= */
+export interface TestsView {
+  project: { id: string; name: string; orgId: string };
+  repos: Array<{ id: string; fullName: string; stagingBranch: string | null; defaultBranch: string; sim: SimSettings | null }>;
+  epics: Array<{
+    id: string | null;
+    title: string;
+    repo: string;
+    htmlUrl: string | null;
+    open: boolean;
+    plan: { path: string; merged: boolean } | null;
+    cases: TestCaseRow[];
+  }>;
+  simError: string | null;
+  canRun: boolean;
+}
+
+/** A simulated run started from Compass → Tests. */
+export interface SimTestRun {
+  id: string;
+  by: string;
+  at: string;
+  scenarios: Array<{ name: string; caseIssueId: string | null; title: string | null }>;
+  /** dispatched (no run found yet) · queued · in_progress · completed */
+  status: string;
+  conclusion: string | null;
+  runUrl: string | null;
+  results: Array<{ name: string; result: string; failures: string[] }> | null;
+  error: string | null;
+}
+
+/** GET /api/tests/cases/:id */
+export interface TestCaseView {
+  project: { id: string; name: string; orgId: string };
+  epic: { id: string | null; title: string; htmlUrl: string | null; plan: { path: string; merged: boolean } | null };
+  case: TestCaseRow;
+  bodyHtml: string;
+  history: Array<{ author: string | null; isAgent: boolean; at: string; htmlUrl: string; bodyHtml: string }>;
+  scenario: { name: string; path: string; ref: string | null; content: string | null } | null;
+  canRun: boolean;
+  runs: SimTestRun[];
 }

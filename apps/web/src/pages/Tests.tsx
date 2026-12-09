@@ -1,0 +1,684 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { ApiError, api } from "../api.js";
+import { RepoChip } from "../components/RepoChip.js";
+import { SegmentedTabs } from "../components/SegmentedTabs.js";
+import { useFocus } from "../lib/filter.js";
+import { parseTestPlan, plain } from "../lib/testplan.js";
+import type {
+  ArtifactView,
+  ProjectsData,
+  ShapeConversation,
+  ShapeConversationSummary,
+  SimTestRun,
+  TestCaseRow,
+  TestCaseStatus,
+  TestCaseView,
+  TestsProposal,
+  TestsView,
+} from "../types.js";
+import { Message } from "./Shape.js";
+
+/**
+ * Compass → Tests: a project's system tests, by the change they test. Ask
+ * about one test or about all of them, have new ones proposed and opened as
+ * work, and — where the project has a simulated environment — run one test,
+ * or a group, there and see how it went.
+ */
+
+export const STATUS_LABEL: Record<TestCaseStatus, string> = {
+  passed: "Passed",
+  failed: "Failed",
+  skipped: "Skipped",
+  ready: "Ready to run",
+  waiting: "Not ready yet",
+};
+
+const STATUS_CHIP: Record<TestCaseStatus, string> = {
+  passed: "done",
+  failed: "halt",
+  skipped: "",
+  ready: "decide",
+  waiting: "wait",
+};
+
+function StatusChip({ status }: { status: TestCaseStatus }) {
+  return <span className={`stage-chip ${STATUS_CHIP[status]}`}>{STATUS_LABEL[status]}</span>;
+}
+
+function KindChip({ c }: { c: TestCaseRow }) {
+  if (c.execution?.kind === "simulated") return <span className="badge state">Simulated</span>;
+  if (c.execution?.kind === "manual") return <span className="badge" title={c.execution.reason ?? undefined}>By hand</span>;
+  return null;
+}
+
+/** The newest result for a case: a Compass run's, else the factory's last simulated run. */
+export function lastResult(c: TestCaseRow, runs: SimTestRun[]): { text: string; failed: boolean; url: string | null } | null {
+  for (const r of runs) {
+    const hit = r.results?.find((x) => x.name === c.scenario);
+    if (hit) return { text: hit.result === "pass" ? "Passed in your last run" : `Failed in your last run`, failed: hit.result !== "pass", url: r.runUrl };
+    if (c.scenario && r.scenarios.some((s) => s.name === c.scenario) && r.status !== "completed") {
+      return { text: r.status === "in_progress" ? "Running now" : "Waiting to run", failed: false, url: r.runUrl };
+    }
+  }
+  if (c.simulated) return { text: `Last simulated run: ${c.simulated.result}`, failed: c.simulated.result === "failed", url: c.simulated.runUrl };
+  return null;
+}
+
+/** The project the page is about: the link's, else the focus, else the first. */
+function useProject(): { projectId: string; projects: ProjectsData["projects"]; setProject: (id: string) => void; loading: boolean } {
+  const focus = useFocus();
+  const [params, setParams] = useSearchParams();
+  const projects = useQuery({ queryKey: ["projects"], queryFn: () => api.get<ProjectsData>("/api/projects") });
+  const list = projects.data?.projects ?? [];
+  const wanted = params.get("project") || focus.project;
+  const projectId = list.some((p) => p.id === wanted) ? wanted : (list[0]?.id ?? "");
+  return {
+    projectId,
+    projects: list,
+    loading: projects.isLoading,
+    setProject: (id) => {
+      const next = new URLSearchParams(params);
+      next.set("project", id);
+      setParams(next, { replace: true });
+    },
+  };
+}
+
+const ACTIVE = new Set(["dispatched", "queued", "in_progress"]);
+
+function useRuns(projectId: string) {
+  return useQuery({
+    queryKey: ["test-runs", projectId],
+    queryFn: () => api.get<{ runs: SimTestRun[] }>(`/api/tests/runs?project=${projectId}`),
+    enabled: Boolean(projectId),
+    refetchInterval: (q) => ((q.state.data?.runs ?? []).some((r) => ACTIVE.has(r.status) || (r.status === "completed" && !r.results && !r.error)) ? 20_000 : false),
+  });
+}
+
+function useStartRun(projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (caseIds: string[]) => api.post<{ runs: SimTestRun[] }>("/api/tests/runs", { projectId, caseIds }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["test-runs", projectId] });
+      void qc.invalidateQueries({ queryKey: ["test-case"] });
+    },
+  });
+}
+
+const RUN_NOTE = "Runs wait their turn on the simulated environment. A few tests take minutes; the whole set takes about 50.";
+
+export function TestsPage() {
+  const { caseId } = useParams<{ caseId?: string }>();
+  if (caseId) return <TestCasePage caseId={caseId} />;
+  return <TestsList />;
+}
+
+type Filter = "all" | TestCaseStatus;
+type KindFilter = "all" | "simulated" | "manual";
+
+function TestsList() {
+  const { projectId, projects, setProject, loading } = useProject();
+  const [tab, setTab] = useState<"tests" | "ask" | "runs">("tests");
+  const q = useQuery({
+    queryKey: ["tests", projectId],
+    queryFn: () => api.get<TestsView>(`/api/tests?project=${projectId}`),
+    enabled: Boolean(projectId),
+  });
+  const runs = useRuns(projectId);
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState<Filter>("all");
+  const [kind, setKind] = useState<KindFilter>("all");
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const start = useStartRun(projectId);
+  useEffect(() => setPicked(new Set()), [projectId]);
+
+  const data = q.data;
+  const runList = runs.data?.runs ?? [];
+  const hasSim = Boolean(data?.repos.some((r) => r.sim));
+  const all = useMemo(() => (data?.epics ?? []).flatMap((e) => e.cases), [data]);
+  const needle = search.trim().toLowerCase();
+  const groups = (data?.epics ?? [])
+    .map((e) => ({
+      ...e,
+      cases: e.cases.filter(
+        (c) =>
+          (status === "all" || c.status === status) &&
+          (kind === "all" || c.execution?.kind === kind) &&
+          (!needle || c.title.toLowerCase().includes(needle) || e.title.toLowerCase().includes(needle)),
+      ),
+    }))
+    .filter((e) => e.cases.length > 0);
+  const count = (s: TestCaseStatus) => all.filter((c) => c.status === s).length;
+  const toggle = (id: string) =>
+    setPicked((p) => {
+      const n = new Set(p);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  const run = (ids: string[]) =>
+    start.mutate(ids, {
+      onSuccess: () => {
+        setPicked(new Set());
+        setTab("runs");
+      },
+    });
+
+  return (
+    <div className="tests-page">
+      <h1>Tests</h1>
+      <p className="muted">Every system test of a project. Ask what they cover, find what is missing, and add new ones.</p>
+      {projects.length > 1 && (
+        <label className="tests-project">
+          Project{" "}
+          <select value={projectId} onChange={(e) => setProject(e.target.value)}>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {!loading && projects.length === 0 && <p className="banner info">No projects yet. Group repositories into a project in Settings to see their tests.</p>}
+      {q.isError && <p className="banner error">{(q.error as Error).message}</p>}
+      {projectId && (
+        <SegmentedTabs
+          ariaLabel="Tests"
+          value={tab}
+          onChange={setTab}
+          items={[
+            { id: "tests", label: `Tests${all.length ? ` (${all.length})` : ""}` },
+            { id: "ask", label: "Ask" },
+            ...(hasSim || runList.length > 0 ? [{ id: "runs" as const, label: "Runs" }] : []),
+          ]}
+        />
+      )}
+      {tab === "tests" && data && (
+        <>
+          {data.simError && <p className="banner info">{data.simError}</p>}
+          {all.length === 0 ? (
+            <p className="muted">No system tests in this project yet. The factory writes them when it plans a change with tests on.</p>
+          ) : (
+            <>
+              <p className="muted tests-counts">
+                {count("passed")} passed · {count("failed")} failed · {count("ready")} ready to run · {count("waiting")} not ready
+                {count("skipped") > 0 ? ` · ${count("skipped")} skipped` : ""}
+              </p>
+              <div className="tests-filters">
+                <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search tests" aria-label="Search tests" />
+                <select value={status} onChange={(e) => setStatus(e.target.value as Filter)} aria-label="Result">
+                  <option value="all">Any result</option>
+                  {(Object.keys(STATUS_LABEL) as TestCaseStatus[]).map((s) => (
+                    <option key={s} value={s}>
+                      {STATUS_LABEL[s]}
+                    </option>
+                  ))}
+                </select>
+                <select value={kind} onChange={(e) => setKind(e.target.value as KindFilter)} aria-label="How it runs">
+                  <option value="all">Simulated or by hand</option>
+                  <option value="simulated">Simulated</option>
+                  <option value="manual">By hand</option>
+                </select>
+              </div>
+              {groups.length === 0 && <p className="muted">No test matches.</p>}
+              {groups.map((g) => (
+                <section className="card tests-epic" key={g.id ?? g.title} aria-label={g.title}>
+                  <h2 className="wrap-anywhere">{g.title}</h2>
+                  <p className="muted">
+                    <RepoChip fullName={g.repo} />
+                    {!g.open && " · shipped"}
+                    {g.plan && !g.plan.merged && " · plan not merged yet"}
+                  </p>
+                  <ul className="tests-list">
+                    {g.cases.map((c) => {
+                      const last = lastResult(c, runList);
+                      const selectable = data.canRun && c.runnable;
+                      return (
+                        <li key={c.id} className="tests-row">
+                          {data.canRun && hasSim && (
+                            <input
+                              type="checkbox"
+                              checked={picked.has(c.id)}
+                              disabled={!selectable}
+                              onChange={() => toggle(c.id)}
+                              aria-label={`Select ${c.title}`}
+                              title={selectable ? undefined : "Only simulated tests can run here"}
+                            />
+                          )}
+                          <div className="tests-row-main">
+                            <Link to={`/tests/${c.id}?project=${projectId}`} className="wrap-anywhere">
+                              {c.title}
+                            </Link>
+                            <div className="meta">
+                              <StatusChip status={c.status} />
+                              <KindChip c={c} />
+                              {last && <span className={last.failed ? "tests-last failed" : "tests-last"}>{last.text}</span>}
+                            </div>
+                          </div>
+                          {selectable && (
+                            <button type="button" className="secondary" disabled={start.isPending} onClick={() => run([c.id])} aria-label={`Run ${c.title}`}>
+                              Run
+                            </button>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </section>
+              ))}
+              {start.error && <p className="banner error">{(start.error as Error).message}</p>}
+              {picked.size > 0 && (
+                <div className="tests-runbar" role="region" aria-label="Selected tests">
+                  <span>{picked.size} selected</span>
+                  <button type="button" disabled={start.isPending} onClick={() => run([...picked])}>
+                    {start.isPending ? "Starting…" : "Run selected"}
+                  </button>
+                  <button type="button" className="secondary" onClick={() => setPicked(new Set())}>
+                    Clear
+                  </button>
+                </div>
+              )}
+              {hasSim && data.canRun && <p className="muted">{RUN_NOTE}</p>}
+            </>
+          )}
+        </>
+      )}
+      {tab === "ask" && data && <TestsChat projectId={projectId} repos={data.repos.map((r) => ({ id: r.id, fullName: r.fullName }))} />}
+      {tab === "runs" && <RunList runs={runList} loading={runs.isLoading} />}
+    </div>
+  );
+}
+
+/* ----------------------------------- one test ----------------------------------- */
+
+function TestCasePage({ caseId }: { caseId: string }) {
+  const q = useQuery({
+    queryKey: ["test-case", caseId],
+    queryFn: () => api.get<TestCaseView>(`/api/tests/cases/${caseId}`),
+    refetchInterval: (query) => ((query.state.data?.runs ?? []).some((r) => ACTIVE.has(r.status)) ? 20_000 : false),
+  });
+  const data = q.data;
+  const planPath = data?.epic.plan?.path ?? null;
+  const planDoc = useQuery({
+    queryKey: ["artifact", data?.epic.id, planPath],
+    queryFn: () => api.get<ArtifactView>(`/api/epics/${data!.epic.id}/artifact?path=${encodeURIComponent(planPath!)}`),
+    enabled: Boolean(data?.epic.id && planPath),
+    retry: false,
+  });
+  const planned = planDoc.data && data?.case.caseId ? parseTestPlan(planDoc.data.markdown).cases.get(data.case.caseId) : undefined;
+  const start = useStartRun(data?.project.id ?? "");
+  const projectRepos = useQuery({
+    queryKey: ["tests", data?.project.id],
+    queryFn: () => api.get<TestsView>(`/api/tests?project=${data!.project.id}`),
+    enabled: Boolean(data?.project.id),
+  });
+
+  if (q.isError) {
+    const err = q.error as ApiError;
+    return <p className="banner error">{err.status === 404 ? "This test is not in any of your projects." : err.message}</p>;
+  }
+  if (!data) return <p className="muted">Loading…</p>;
+  const c = data.case;
+  return (
+    <div className="tests-page">
+      <p className="crumb">
+        <Link to={`/tests?project=${data.project.id}`}>Tests</Link> › <span className="wrap-anywhere">{data.epic.title}</span>
+      </p>
+      <h1 className="wrap-anywhere">{c.title}</h1>
+      <p className="meta">
+        <StatusChip status={c.status} />
+        <KindChip c={c} />
+        <RepoChip fullName={c.repo} />
+        <a href={c.htmlUrl} target="_blank" rel="noreferrer">
+          Open on GitHub
+        </a>
+      </p>
+      {c.execution?.kind === "manual" && c.execution.reason && <p className="muted">Run by hand: {c.execution.reason}</p>}
+
+      <section className="card" aria-labelledby="what">
+        <h2 id="what">What it checks</h2>
+        {planned && (planned.steps.length > 0 || planned.expected) ? (
+          <div className="tc-steps">
+            {planned.preconditions && (
+              <p>
+                <strong>Before:</strong> {plain(planned.preconditions)}
+              </p>
+            )}
+            {planned.steps.length > 0 && (
+              <ol>
+                {planned.steps.map((s, i) => (
+                  <li key={i}>{plain(s)}</li>
+                ))}
+              </ol>
+            )}
+            {planned.expected && (
+              <p>
+                <strong>Expect:</strong> {plain(planned.expected)}
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className="markdown-body wrap-anywhere" dangerouslySetInnerHTML={{ __html: data.bodyHtml || "<p>The steps are in the test plan on GitHub.</p>" }} />
+        )}
+      </section>
+
+      {data.scenario && (
+        <section className="card" aria-labelledby="scenario">
+          <h2 id="scenario">Simulated scenario</h2>
+          <p className="muted wrap-anywhere">
+            <code>{data.scenario.path}</code>
+            {data.scenario.ref ? ` on ${data.scenario.ref}` : ""}
+          </p>
+          {data.scenario.content ? (
+            <pre className="scroll-x tests-scenario" tabIndex={0} aria-label="The scenario file">{pretty(data.scenario.content)}</pre>
+          ) : (
+            <p className="muted">The scenario file is not written yet.</p>
+          )}
+          {data.canRun && (
+            <div className="dep-actions">
+              <button type="button" disabled={start.isPending} onClick={() => start.mutate([c.id])}>
+                {start.isPending ? "Starting…" : "Run in the simulated environment"}
+              </button>
+              <span className="muted">{RUN_NOTE}</span>
+            </div>
+          )}
+          {start.error && <p className="banner error">{(start.error as Error).message}</p>}
+        </section>
+      )}
+
+      {data.runs.length > 0 && (
+        <section className="card" aria-labelledby="runs">
+          <h2 id="runs">Runs from Compass</h2>
+          <RunList runs={data.runs} loading={false} />
+        </section>
+      )}
+
+      <section className="card" aria-labelledby="ask">
+        <h2 id="ask">Ask about this test</h2>
+        <TestsChat caseId={c.id} projectId={data.project.id} repos={(projectRepos.data?.repos ?? []).map((r) => ({ id: r.id, fullName: r.fullName }))} />
+      </section>
+
+      {data.history.length > 0 && (
+        <section className="card" aria-labelledby="history">
+          <h2 id="history">History</h2>
+          <ol className="tests-history">
+            {data.history.map((h, i) => (
+              <li key={i}>
+                <p className="muted">
+                  {h.isAgent ? "The factory" : (h.author ?? "Someone")} · {new Date(h.at).toLocaleString()}
+                </p>
+                <div className="markdown-body wrap-anywhere" dangerouslySetInnerHTML={{ __html: h.bodyHtml }} />
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function pretty(text: string): string {
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return text;
+  }
+}
+
+/* ----------------------------------- runs ----------------------------------- */
+
+export function runHeadline(r: SimTestRun): { text: string; chip: string } {
+  if (r.status === "dispatched") return { text: "Starting", chip: "wait" };
+  if (r.status === "queued") return { text: "Waiting its turn", chip: "wait" };
+  if (r.status === "in_progress") return { text: "Running", chip: "decide" };
+  if (r.results) {
+    const failed = r.results.filter((x) => x.result !== "pass").length;
+    return failed === 0 ? { text: "Passed", chip: "done" } : { text: `${failed} of ${r.results.length} failed`, chip: "halt" };
+  }
+  if (r.error) return { text: "No result", chip: "halt" };
+  return { text: "Reading the result", chip: "wait" };
+}
+
+export function RunList({ runs, loading }: { runs: SimTestRun[]; loading: boolean }) {
+  if (loading) return <p className="muted">Reading…</p>;
+  if (runs.length === 0) return <p className="muted">No runs started from Compass yet.</p>;
+  return (
+    <ul className="tests-runs">
+      {runs.map((r) => {
+        const head = runHeadline(r);
+        return (
+          <li key={r.id} className="tests-run">
+            <p className="meta">
+              <span className={`stage-chip ${head.chip}`}>{head.text}</span>
+              <span className="muted">
+                {r.by} · {new Date(r.at).toLocaleString()}
+              </span>
+              {r.runUrl && (
+                <a href={r.runUrl} target="_blank" rel="noreferrer">
+                  Open the run
+                </a>
+              )}
+            </p>
+            <ul className="tests-run-cases">
+              {r.scenarios.map((s) => {
+                const res = r.results?.find((x) => x.name === s.name);
+                return (
+                  <li key={s.name} className="wrap-anywhere">
+                    {s.caseIssueId ? <Link to={`/tests/${s.caseIssueId}`}>{s.title ?? s.name}</Link> : (s.title ?? s.name)}
+                    {res && (
+                      <>
+                        {" — "}
+                        <strong className={res.result === "pass" ? "tests-pass" : "tests-fail"}>
+                          {res.result === "pass" ? "passed" : res.result === "missing" ? "not in the report" : "failed"}
+                        </strong>
+                        {res.failures.length > 0 && (
+                          <ul>
+                            {res.failures.map((f, i) => (
+                              <li key={i}>{f}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            {r.error && <p className="muted">{r.error}</p>}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/* ----------------------------------- the talk ----------------------------------- */
+
+const PROJECT_SUGGESTIONS = ["What do the tests cover today?", "Which scenarios are missing?", "Which tests failed lately, and why?"];
+const CASE_SUGGESTIONS = ["What does this test check?", "What does its scenario leave out?", "What related cases are missing?"];
+
+/**
+ * A talk about the tests: across the project, or about one case. It runs on
+ * the Shape machinery (a `tests` conversation); the newest one is picked up
+ * again, and New chat starts another.
+ */
+export function TestsChat({ projectId, caseId, repos }: { projectId: string; caseId?: string; repos: Array<{ id: string; fullName: string }> }) {
+  const qc = useQueryClient();
+  const listKey = ["shape", "tests", projectId, caseId ?? "none"];
+  const list = useQuery({
+    queryKey: listKey,
+    queryFn: () => api.get<{ conversations: ShapeConversationSummary[] }>(`/api/shape?kind=tests&caseId=${caseId ?? "none"}${caseId ? "" : `&projectId=${projectId}`}`),
+    enabled: Boolean(projectId || caseId),
+  });
+  const [fresh, setFresh] = useState(false);
+  const [convId, setConvId] = useState<string | null>(null);
+  const current = convId ?? (fresh ? null : (list.data?.conversations[0]?.id ?? null));
+  const conv = useQuery({
+    queryKey: ["shape", current],
+    queryFn: () => api.get<ShapeConversation>(`/api/shape/${current}`),
+    enabled: Boolean(current),
+    refetchInterval: (q) => ((q.state.data?.messages ?? []).some((m) => m.status === "pending") ? 3_000 : false),
+  });
+  const [text, setText] = useState("");
+  const send = useMutation({
+    mutationFn: async (body: string) => {
+      let id = current;
+      if (!id) {
+        id = (await api.post<{ id: string }>("/api/shape", caseId ? { kind: "tests", caseId } : { kind: "tests", projectId })).id;
+        setConvId(id);
+        setFresh(false);
+      }
+      await api.post(`/api/shape/${id}/messages`, { text: body, attachmentIds: [] });
+      return id;
+    },
+    onSuccess: (id) => {
+      setText("");
+      void qc.invalidateQueries({ queryKey: ["shape", id] });
+      void qc.invalidateQueries({ queryKey: listKey });
+    },
+  });
+  const retry = useMutation({
+    mutationFn: (messageId: string) => api.post(`/api/shape/${current}/messages/${messageId}/retry`, {}),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["shape", current] }),
+  });
+
+  const messages = current ? (conv.data?.messages ?? []) : [];
+  const answering = messages.some((m) => m.status === "pending");
+  const lastProposal = [...messages].reverse().find((m) => m.testsProposal)?.id;
+  const submit = (body: string) => {
+    const t = body.trim();
+    if (!t || send.isPending || answering) return;
+    send.mutate(t);
+  };
+  const err = (send.error ?? retry.error) as ApiError | null;
+
+  return (
+    <div className="tests-chat">
+      {messages.length === 0 && (
+        <div className="shape-suggestions">
+          {(caseId ? CASE_SUGGESTIONS : PROJECT_SUGGESTIONS).map((s) => (
+            <button key={s} type="button" className="secondary" onClick={() => submit(s)} disabled={send.isPending}>
+              {s}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="shape-messages">
+        {messages.map((m, i) => (
+          <Message
+            key={m.id}
+            m={m}
+            index={i}
+            first={i === 1}
+            onRetry={(id) => retry.mutate(id)}
+            retrying={retry.isPending}
+            card={m.testsProposal && m.id === lastProposal && current ? <AddTestsCard convId={current} messageId={m.id} proposal={m.testsProposal} repos={repos} /> : null}
+          />
+        ))}
+      </div>
+      {err && <p className="banner error">{err.message}</p>}
+      <form
+        className="shape-composer"
+        onSubmit={(e) => {
+          e.preventDefault();
+          submit(text);
+        }}
+      >
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          rows={3}
+          placeholder={caseId ? "Ask about this test" : "Ask about the tests, or brainstorm new ones"}
+          aria-label={caseId ? "Ask about this test" : "Ask about the tests"}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              submit(text);
+            }
+          }}
+        />
+        <div className="dep-actions">
+          <button type="submit" disabled={send.isPending || answering || !text.trim()}>
+            {send.isPending ? "Sending…" : "Send"}
+          </button>
+          {messages.length > 0 && (
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                setConvId(null);
+                setFresh(true);
+              }}
+            >
+              New chat
+            </button>
+          )}
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/** Claude's proposed cases, and the button that opens them as work. Replying "yes" does nothing. */
+export function AddTestsCard({
+  convId,
+  messageId,
+  proposal,
+  repos,
+}: {
+  convId: string;
+  messageId: string;
+  proposal: TestsProposal;
+  repos: Array<{ id: string; fullName: string }>;
+}) {
+  const initial = repos.find((r) => r.fullName === proposal.repo)?.id ?? repos[0]?.id ?? "";
+  const [repoId, setRepoId] = useState(initial);
+  useEffect(() => {
+    if (!repoId && initial) setRepoId(initial);
+  }, [initial, repoId]);
+  const add = useMutation({
+    mutationFn: () => api.post<{ htmlUrl: string; title: string }>(`/api/shape/${convId}/tests`, { messageId, repoId }),
+  });
+  return (
+    <section className="shape-proposal" aria-label="Proposed tests">
+      <h4 className="wrap-anywhere">{proposal.title}</h4>
+      <ol>
+        {proposal.cases.map((c, i) => (
+          <li key={i} className="wrap-anywhere">
+            {c.title} <span className="muted">({c.simulated ? "simulated" : "by hand"})</span>
+            {c.expected && <div className="muted">Expect: {c.expected}</div>}
+          </li>
+        ))}
+      </ol>
+      {add.data ? (
+        <p>
+          Opened as work.{" "}
+          <a href={add.data.htmlUrl} target="_blank" rel="noreferrer">
+            See it on GitHub
+          </a>
+          . The factory adds the tests through its usual steps.
+        </p>
+      ) : (
+        <div className="dep-actions">
+          {repos.length > 1 && (
+            <select value={repoId} onChange={(e) => setRepoId(e.target.value)} aria-label="Repository the tests go in">
+              {repos.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.fullName}
+                </option>
+              ))}
+            </select>
+          )}
+          <button type="button" disabled={add.isPending || !repoId} onClick={() => add.mutate()}>
+            {add.isPending ? "Opening…" : "Add these tests"}
+          </button>
+        </div>
+      )}
+      {add.error && <p className="banner error">{(add.error as Error).message}</p>}
+    </section>
+  );
+}

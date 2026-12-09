@@ -69,7 +69,7 @@ export interface PlannerItemDto {
   reportedBy: string;
   reportedOn: string;
   sheetNumber: string | null;
-  conversation: { id: string; kind: "shape" | "investigate"; title: string; startedBy: string; mine: boolean } | null;
+  conversation: { id: string; kind: "shape" | "investigate" | "tests"; title: string; startedBy: string; mine: boolean } | null;
   issue: { url: string; number: number; repo: string } | null;
   commentCount: number;
   createdAt: string;
