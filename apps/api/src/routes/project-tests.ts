@@ -142,10 +142,13 @@ const split = (full: string) => {
 /** The `simulate` block of each repo that has one; a repo GitHub will not show has none. */
 async function simDetails(
   gh: UserClient | null,
-  rows: Array<{ fullName: string; systemTests: boolean | null }>,
-): Promise<{ byRepo: Map<string, SimulateDetails>; error: string | null }> {
+  rows: Array<{ fullName: string; systemTests: boolean | null; stagingBranch: string | null; defaultBranch: string }>,
+): Promise<{ byRepo: Map<string, SimulateDetails>; scenarios: Map<string, Set<string>>; error: string | null }> {
   const byRepo = new Map<string, SimulateDetails>();
-  if (!gh) return { byRepo, error: null };
+  // The scenario names in each repo's pack (staging and the default branch together). A case
+  // is simulated when its scenario file is there: the case issue itself rarely says so.
+  const scenarios = new Map<string, Set<string>>();
+  if (!gh) return { byRepo, scenarios, error: null };
   let error: string | null = null;
   await Promise.all(
     rows
@@ -155,14 +158,21 @@ async function simDetails(
         try {
           const file = await gh.getFileAtRef(owner, name, TESTING_POLICY_PATH);
           const sim = file ? parseSimulateDetails(JSON.parse(file.content)) : null;
-          if (sim) byRepo.set(r.fullName, sim);
+          if (sim) {
+            byRepo.set(r.fullName, sim);
+            const refs = [...new Set([r.stagingBranch, r.defaultBranch].filter((x): x is string => Boolean(x)))];
+            const lists = await Promise.all(refs.map((ref) => gh.listDirAtRef(owner, name, sim.pack, ref).catch(() => null)));
+            const names = new Set<string>();
+            for (const l of lists) for (const f of l ?? []) if (f.endsWith(".json")) names.add(f.slice(0, -".json".length));
+            scenarios.set(r.fullName, names);
+          }
         } catch (err) {
           if (err instanceof SignInRequiredError) error = err.message;
           // Unreadable or unparseable: no simulated environment to offer for it.
         }
       }),
   );
-  return { byRepo, error };
+  return { byRepo, scenarios, error };
 }
 
 /**
@@ -233,11 +243,16 @@ export async function loadProjectTests(deps: AppDeps, ctx: RequestCtx, projectId
         cases: [],
       });
     }
-    const execution = caseExecution(c.body);
+    const bodyExecution = caseExecution(c.body);
     const caseId = caseIdOfTitle(c.title);
     const epicNumber = epicNumberOfTitle(c.title);
     const sim = sims.byRepo.get(repo) ?? null;
-    const scenario = execution?.kind === "simulated" && sim && epicNumber !== null ? scenarioNameFor(epicNumber, caseId) : null;
+    const named = sim && epicNumber !== null ? scenarioNameFor(epicNumber, caseId) : null;
+    // The pack decides: a scenario file for the case means it is simulated and can run,
+    // whatever the issue says (most case issues carry no Execution line at all).
+    const inPack = named !== null && (sims.scenarios.get(repo)?.has(named) ?? false);
+    const scenario = inPack ? named : null;
+    const execution: CaseExecution | null = inPack ? { kind: "simulated" } : bodyExecution;
     groups.get(key)!.cases.push({
       id: c.id,
       title: caseTitle(c.title),

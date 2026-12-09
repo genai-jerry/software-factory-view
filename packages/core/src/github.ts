@@ -574,6 +574,19 @@ export class RepoReader {
   }
 
   /** Contents API at a specific ref; returns decoded text or null for 404. */
+  /** The file names directly in a directory at a ref; null when the directory is missing. */
+  async listDirAtRef(owner: string, repo: string, path: string, ref?: string): Promise<string[] | null> {
+    try {
+      const q = ref ? `?ref=${encodeURIComponent(ref)}` : "";
+      const json = (await this.req("GET", `/repos/${owner}/${repo}/contents/${encodePath(path)}${q}`)) as unknown;
+      if (!Array.isArray(json)) return null; // a file, not a directory
+      return (json as Array<{ name: string; type: string }>).filter((e) => e.type === "file").map((e) => e.name);
+    } catch (e) {
+      if (e instanceof GitHubHttpError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
   async getFileAtRef(owner: string, repo: string, path: string, ref?: string): Promise<{ content: string; sha: string } | null> {
     try {
       const q = ref ? `?ref=${encodeURIComponent(ref)}` : "";

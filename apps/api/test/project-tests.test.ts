@@ -212,6 +212,11 @@ const BASE: Record<string, Answer> = {
   "GET /repos/acme/api/contents/.github/factory-testing.json": { status: 200, body: file(SIMULATE) },
   "GET /repos/acme/web/contents/.github/factory-testing.json": { status: 200, body: file({ system_tests: true }) },
   "GET /repos/acme/infra": { status: 200, body: { default_branch: "main", full_name: "acme/infra" } },
+  // The pack: a case is simulated (and can run) when its scenario file is here.
+  "GET /repos/acme/api/contents/beacon/sim/scenarios": {
+    status: 200,
+    body: ["9-st-1.json", "9-st-2.json", "README.md"].map((name) => ({ name, type: "file" })),
+  },
 };
 
 type Tests = {
@@ -247,6 +252,21 @@ describe("GET /api/tests", () => {
     expect(second).toMatchObject({ status: "ready", scenario: "9-st-2", runnable: true });
     expect(third).toMatchObject({ status: "ready", execution: { kind: "manual", reason: "real audio" }, scenario: null, runnable: false });
     expect(body.epics[1]!.cases[0]).toMatchObject({ status: "passed", runnable: false, scenario: null });
+  });
+
+  it("takes a case as simulated from its scenario file, not its issue text", async () => {
+    // Real case issues carry no Execution line: only the pack says which ones are simulated.
+    await db.update(issues).set({ body: "Part of #9\n\nSystem test case ST-1." }).where(eq(issues.id, id.sim1));
+    try {
+      stub({ ...BASE, "GET /repos/acme/api/contents/beacon/sim/scenarios": { status: 200, body: [{ name: "9-st-1.json", type: "file" }] } });
+      const body = (await app.inject({ method: "GET", url: `/api/tests?project=${id.project}`, headers: { cookie } })).json() as Tests;
+      const [first, second] = body.epics[0]!.cases;
+      expect(first).toMatchObject({ execution: { kind: "simulated" }, scenario: "9-st-1", runnable: true });
+      // Says simulated, but no scenario file is written yet: shown as simulated, cannot run.
+      expect(second).toMatchObject({ execution: { kind: "simulated" }, scenario: null, runnable: false });
+    } finally {
+      await db.update(issues).set({ body: "**Execution:** simulated\nCovers: missed calls" }).where(eq(issues.id, id.sim1));
+    }
   });
 
   it("asks for a project, and shows no other organisation's", async () => {

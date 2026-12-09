@@ -1914,6 +1914,9 @@ ol.run-events li > span { min-width: 0; }
   background: none; border: 0; padding: 0; min-height: var(--target); font: inherit; font-weight: 600; font-size: 1.02rem; color: var(--text); cursor: pointer;
 }
 .tests-epic-head:hover .tests-epic-title { color: var(--accent); }
+.tests-epic-top { display: flex; gap: 0.5rem; align-items: flex-start; }
+.tests-epic-pick { flex: none; margin-top: 0.75rem; }
+.tests-select-all { margin: 0.25rem 0 0.75rem; }
 .tests-epic-caret { flex: none; width: 1rem; color: var(--text-dim); }
 .tests-epic-title { flex: 1 1 auto; min-width: 0; }
 .tests-epic-meta { margin: 0.15rem 0 0 1.5rem; }

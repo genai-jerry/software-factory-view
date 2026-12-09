@@ -200,6 +200,24 @@ describe("the Tests list", () => {
     expect(within(leads).queryByRole("button", { name: /Run this epic/ })).toBeNull();
   });
 
+  it("selects a whole change, or every simulated test in view, without opening anything", async () => {
+    const { post } = show("/tests", LIST);
+    post.mockResolvedValue({ runs: [run({ status: "queued", results: null })] } as never);
+    const pick = await screen.findByLabelText("Select every simulated test in Missed calls get a text");
+    fireEvent.click(pick);
+    const bar = screen.getByRole("region", { name: "Selected tests" });
+    expect(within(bar).getByText("2 selected")).toBeInTheDocument();
+    // A change with no simulated test cannot be ticked.
+    expect(screen.getByLabelText("Select every simulated test in Leads page")).toBeDisabled();
+    fireEvent.click(pick);
+    expect(screen.queryByRole("region", { name: "Selected tests" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Select all 2 simulated tests" }));
+    expect(within(screen.getByRole("region", { name: "Selected tests" })).getByText("2 selected")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Run selected" }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith("/api/tests/runs", { projectId: "p1", caseIds: ["c1", "c2"] }));
+  });
+
   it("offers no run to someone who cannot start one", async () => {
     show("/tests", { ...LIST, "/api/tests": { ...view, canRun: false } });
     await expand("Missed calls get a text");
