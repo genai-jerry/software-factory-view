@@ -631,8 +631,8 @@ export const shapeConversations = pgTable(
     userId: uuid("user_id").notNull(),
     /** The home repository: the session's working directory, and where the issue opens. Null for a new product (scope `new`) until it is opened as work. */
     repoId: uuid("repo_id").references(() => repos.id, { onDelete: "cascade" }),
-    /** `shape`: shaping an idea. `investigate`: finding out what went wrong in production (logs + code), then planning the fix. */
-    kind: text("kind").$type<"shape" | "investigate">().notNull().default("shape"),
+    /** `shape`: shaping an idea. `investigate`: finding out what went wrong in production (logs + code), then planning the fix. `tests`: questions about a project's system tests (Compass → Tests), across the project or about one case. */
+    kind: text("kind").$type<"shape" | "investigate" | "tests">().notNull().default("shape"),
     /** `repo`: about one repository. `project`: spans every factory-enabled repository of the home repo's project. `new`: a new product with no repository; Claude reads no code. */
     scope: text("scope").notNull().default("repo"),
     title: text("title").notNull(),
@@ -654,6 +654,8 @@ export const shapeConversations = pgTable(
      * conversation as it is. Cleared only when the item is deleted.
      */
     plannerItemId: uuid("planner_item_id").references((): AnyPgColumn => plannerItems.id, { onDelete: "set null" }),
+    /** A `tests` conversation about one system test case (`test(<epic>): ST-<n>`); null for one across the project. */
+    caseIssueId: uuid("case_issue_id").references(() => issues.id, { onDelete: "cascade" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -940,4 +942,53 @@ export const modelSettings = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex("model_settings_org_scope").on(t.orgId, t.scope)],
+);
+
+/**
+ * Compass → Tests: a simulated run a person started for one system test case
+ * or a group of them. The run repo's `sim-scenarios.yml` is dispatched with
+ * `only` set to the scenario names; GitHub answers the dispatch without the
+ * run, so `ghRunId` is found afterwards among the workflow's dispatched runs,
+ * and the result is read from its `sim-scenarios-report` artifact once done.
+ */
+export interface SimTestScenario {
+  /** The scenario file's name without `.json`, e.g. `1130-st-27`. */
+  name: string;
+  /** The case it covers, when it is one of ours. */
+  caseIssueId: string | null;
+}
+
+export interface SimTestResult {
+  name: string;
+  /** `pass`, `fail`, or whatever the runner wrote; `missing` when the report has no row for it. */
+  result: string;
+  failures: string[];
+}
+
+export const simTestRuns = pgTable(
+  "sim_test_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => orgs.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    actorLogin: text("actor_login").notNull(),
+    runRepo: text("run_repo").notNull(),
+    workflow: text("workflow").notNull(),
+    reportArtifact: text("report_artifact").notNull().default("sim-scenarios-report"),
+    scenarios: jsonb("scenarios").$type<SimTestScenario[]>().notNull().default([]),
+    dispatchedAt: timestamp("dispatched_at", { withTimezone: true }).notNull().defaultNow(),
+    ghRunId: bigint("gh_run_id", { mode: "number" }),
+    runUrl: text("run_url"),
+    /** dispatched (no run found yet) | queued | in_progress | completed */
+    status: text("status").notNull().default("dispatched"),
+    conclusion: text("conclusion"),
+    results: jsonb("results").$type<SimTestResult[]>(),
+    resultError: text("result_error"),
+    checkedAt: timestamp("checked_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("sim_test_runs_project").on(t.orgId, t.projectId, t.dispatchedAt)],
 );

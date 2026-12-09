@@ -816,7 +816,8 @@ function busy(data: ShapeConversation | undefined): boolean {
   return data.conversation.specStatus === "pending" || (data.messages ?? []).some((m) => m.status === "pending");
 }
 
-function Message({
+/** One chat message; the Tests page's talk draws its answers with it too. */
+export function Message({
   m,
   index,
   first,
@@ -824,6 +825,7 @@ function Message({
   retrying,
   repoCard,
   workCard,
+  card,
 }: {
   m: ShapeMessage;
   index: number;
@@ -834,6 +836,8 @@ function Message({
   repoCard?: { convId: string; orgId: string; onCreated: () => void };
   /** The Open as work form, on the newest answer that proposes opening the idea as work. */
   workCard?: ReactNode;
+  /** Anything else drawn under the answer (the Tests page's Add these tests card). */
+  card?: ReactNode;
 }) {
   if (m.role === "assistant" && m.status === "pending") {
     return (
@@ -885,6 +889,7 @@ function Message({
               {workCard}
             </section>
           )}
+          {card}
         </div>
       )}
     </div>
