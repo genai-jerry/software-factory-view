@@ -25,6 +25,15 @@ export interface SimulateDetails {
   reportArtifact: string;
 }
 
+/** Strip leading and trailing slashes without a backtracking regex. */
+function trimSlashes(s: string): string {
+  let a = 0;
+  let b = s.length;
+  while (a < b && s[a] === "/") a++;
+  while (b > a && s[b - 1] === "/") b--;
+  return s.slice(a, b);
+}
+
 export function parseSimulateDetails(json: unknown): SimulateDetails | null {
   const sim = ((json ?? {}) as Record<string, unknown>).simulate as Record<string, unknown> | undefined;
   if (!sim || typeof sim !== "object") return null;
@@ -35,7 +44,7 @@ export function parseSimulateDetails(json: unknown): SimulateDetails | null {
   return {
     runRepo,
     statusContext: str("status_context"),
-    pack: (str("pack") ?? DEFAULT_SIM_PACK).replace(/^\/+|\/+$/g, ""),
+    pack: trimSlashes(str("pack") ?? DEFAULT_SIM_PACK),
     // A file name only: it goes into a URL path.
     workflow: /^[\w.-]+\.ya?ml$/.test(workflow) ? workflow : DEFAULT_SIM_WORKFLOW,
     reportArtifact: str("report_artifact") ?? DEFAULT_SIM_REPORT_ARTIFACT,
