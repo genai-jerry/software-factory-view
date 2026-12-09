@@ -291,6 +291,16 @@ function TestsList() {
       else n.add(id);
       return n;
     });
+  /** Tick (or untick) a batch at once: an epic, or everything in view. */
+  const pickMany = (ids: string[], on: boolean) =>
+    setPicked((p) => {
+      const n = new Set(p);
+      for (const id of ids) {
+        if (on) n.add(id);
+        else n.delete(id);
+      }
+      return n;
+    });
   const run = (ids: string[]) =>
     start.mutate(ids, {
       onSuccess: () => {
@@ -299,6 +309,10 @@ function TestsList() {
       },
     });
   const canPick = Boolean(data?.canRun && hasSim);
+  // Every runnable test in view: the matches when searching or filtering, else every epic.
+  const inView = filtering ? matches.map((m) => m.c) : summaries.flatMap((s) => s.cases);
+  const runnableInView = canPick ? inView.filter((c) => c.runnable).map((c) => c.id) : [];
+  const allInViewPicked = runnableInView.length > 0 && runnableInView.every((id) => picked.has(id));
 
   const caseRow = (c: TestCaseListRow, epic?: string) => {
     const last = lastResult(c, runList);
@@ -392,6 +406,15 @@ function TestsList() {
                   <option value="manual">By hand</option>
                 </select>
               </div>
+              {runnableInView.length > 0 && (
+                <div className="dep-actions tests-select-all">
+                  <button type="button" className="secondary" onClick={() => pickMany(runnableInView, !allInViewPicked)}>
+                    {allInViewPicked
+                      ? "Clear the selection"
+                      : `Select all ${runnableInView.length} simulated ${filtering ? "matching " : ""}${runnableInView.length === 1 ? "test" : "tests"}`}
+                  </button>
+                </div>
+              )}
               {filtering ? (
                 <section className="card tests-matches" aria-label="Matching tests">
                   <p className="muted">
@@ -411,12 +434,28 @@ function TestsList() {
                     return (
                       <li key={s.key}>
                         <section className={`card tests-epic${open ? " open" : ""}`} aria-label={s.epic.title}>
+                          <div className="tests-epic-top">
+                          {canPick && (
+                            <input
+                              type="checkbox"
+                              className="tests-epic-pick"
+                              checked={s.runnable.length > 0 && s.runnable.every((id) => picked.has(id))}
+                              ref={(el) => {
+                                if (el) el.indeterminate = s.runnable.some((id) => picked.has(id)) && !s.runnable.every((id) => picked.has(id));
+                              }}
+                              disabled={s.runnable.length === 0}
+                              onChange={(e) => pickMany(s.runnable, e.target.checked)}
+                              aria-label={`Select every simulated test in ${s.epic.title}`}
+                              title={s.runnable.length === 0 ? "No simulated tests in this epic" : undefined}
+                            />
+                          )}
                           <button type="button" className="tests-epic-head" aria-expanded={open} aria-controls={panel} onClick={() => toggleEpic(s.key)}>
                             <span className="tests-epic-caret" aria-hidden="true">
                               {open ? "▾" : "▸"}
                             </span>
                             <span className="tests-epic-title wrap-anywhere">{s.epic.title}</span>
                           </button>
+                          </div>
                           <div className="meta tests-epic-meta">
                             <RepoChip fullName={s.epic.repo} />
                             <span className={s.counts.failed ? "tests-fail" : undefined}>{parts.join(" · ")}</span>
