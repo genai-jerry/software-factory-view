@@ -962,7 +962,14 @@ export interface TestCaseRow {
   scenario: string | null;
   scenarioPath: string | null;
   runnable: boolean;
+  /** When the case last changed on GitHub (ISO). */
+  updatedAt?: string;
 }
+
+/** A case as GET /api/tests lists it: the single-test endpoint carries the rest. */
+export type TestCaseListRow = Omit<TestCaseRow, "htmlUrl" | "state" | "caseId" | "scenarioPath" | "simulated"> & {
+  simulated: Omit<SimulatedCaseVerdict, "failures" | "sha"> | null;
+};
 
 export interface SimSettings {
   runRepo: string;
@@ -983,7 +990,7 @@ export interface TestsView {
     htmlUrl: string | null;
     open: boolean;
     plan: { path: string; merged: boolean } | null;
-    cases: TestCaseRow[];
+    cases: TestCaseListRow[];
   }>;
   simError: string | null;
   canRun: boolean;

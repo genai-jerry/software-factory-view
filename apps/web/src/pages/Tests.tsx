@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ApiError, api } from "../api.js";
 import { RepoChip } from "../components/RepoChip.js";
@@ -12,7 +12,7 @@ import type {
   ShapeConversation,
   ShapeConversationSummary,
   SimTestRun,
-  TestCaseRow,
+  TestCaseListRow,
   TestCaseStatus,
   TestCaseView,
   TestsProposal,
@@ -47,14 +47,14 @@ function StatusChip({ status }: { status: TestCaseStatus }) {
   return <span className={`stage-chip ${STATUS_CHIP[status]}`}>{STATUS_LABEL[status]}</span>;
 }
 
-function KindChip({ c }: { c: TestCaseRow }) {
+function KindChip({ c }: { c: Pick<TestCaseListRow, "execution"> }) {
   if (c.execution?.kind === "simulated") return <span className="badge state">Simulated</span>;
   if (c.execution?.kind === "manual") return <span className="badge" title={c.execution.reason ?? undefined}>By hand</span>;
   return null;
 }
 
 /** The newest result for a case: a Compass run's, else the factory's last simulated run. */
-export function lastResult(c: TestCaseRow, runs: SimTestRun[]): { text: string; failed: boolean; url: string | null } | null {
+export function lastResult(c: Pick<TestCaseListRow, "scenario" | "simulated">, runs: SimTestRun[]): { text: string; failed: boolean; url: string | null } | null {
   for (const r of runs) {
     const hit = r.results?.find((x) => x.name === c.scenario);
     if (hit) return { text: hit.result === "pass" ? "Passed in your last run" : `Failed in your last run`, failed: hit.result !== "pass", url: r.runUrl };
@@ -81,6 +81,7 @@ function useProject(): { projectId: string; projects: ProjectsData["projects"]; 
     setProject: (id) => {
       const next = new URLSearchParams(params);
       next.set("project", id);
+      for (const k of ["open", "page", "q", "result", "how"]) next.delete(k);
       setParams(next, { replace: true });
     },
   };
@@ -118,9 +119,96 @@ export function TestsPage() {
 
 type Filter = "all" | TestCaseStatus;
 type KindFilter = "all" | "simulated" | "manual";
+type Epic = TestsView["epics"][number];
+
+/** Epics shown per page, cases shown at first inside an opened epic, and cases per page of a search. */
+export const EPICS_PER_PAGE = 15;
+export const CASES_PER_EPIC = 20;
+export const MATCHES_PER_PAGE = 25;
+
+/** The order cases are listed in: what needs a look first. */
+const STATUS_ORDER: TestCaseStatus[] = ["failed", "ready", "waiting", "passed", "skipped"];
+const SHORT: Record<TestCaseStatus, string> = { failed: "failed", ready: "ready", waiting: "not ready", passed: "passed", skipped: "skipped" };
+
+export const epicKey = (e: Pick<Epic, "id" | "repo">) => e.id ?? `none:${e.repo}`;
+const byStatus = (a: TestCaseListRow, b: TestCaseListRow) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status);
+
+interface EpicSummary {
+  epic: Epic;
+  key: string;
+  cases: TestCaseListRow[];
+  counts: Record<TestCaseStatus, number>;
+  simulated: number;
+  runnable: string[];
+  activity: number;
+  bucket: number;
+  lastRun: { text: string; failed: boolean; at: string | null } | null;
+}
+
+/** Failed first, then ready to run, then the rest; all passed or skipped last. Newest activity first within each. */
+export function summarise(epics: Epic[], runs: SimTestRun[]): EpicSummary[] {
+  return epics
+    .map((epic, i) => {
+      const counts = { passed: 0, failed: 0, skipped: 0, ready: 0, waiting: 0 } as Record<TestCaseStatus, number>;
+      for (const c of epic.cases) counts[c.status]++;
+      const ids = new Set(epic.cases.map((c) => c.id));
+      const run = runs.find((r) => r.scenarios.some((s) => s.caseIssueId && ids.has(s.caseIssueId)));
+      let lastRun: EpicSummary["lastRun"] = null;
+      if (run) {
+        const mine = (run.results ?? []).filter((x) => run.scenarios.some((s) => s.name === x.name && s.caseIssueId && ids.has(s.caseIssueId)));
+        const failed = mine.filter((x) => x.result !== "pass").length;
+        const text = run.results ? (failed === 0 ? "Last run passed" : `Last run: ${failed} of ${mine.length} failed`) : runHeadline(run).text;
+        lastRun = { text, failed: failed > 0 || (Boolean(run.error) && !run.results), at: run.at };
+      } else {
+        const sims = epic.cases.map((c) => c.simulated).filter((s): s is NonNullable<typeof s> => Boolean(s));
+        const newest = Math.max(...sims.map((s) => s.run));
+        const latest = sims.filter((s) => s.run === newest);
+        if (latest.length > 0) {
+          const failed = latest.filter((s) => s.result === "failed").length;
+          lastRun = { text: failed ? `Last simulated run: ${failed} failed` : "Last simulated run passed", failed: failed > 0, at: null };
+        }
+      }
+      const activity = Math.max(0, ...epic.cases.map((c) => (c.updatedAt ? Date.parse(c.updatedAt) || 0 : 0)), run ? Date.parse(run.at) || 0 : 0);
+      const done = counts.passed + counts.skipped === epic.cases.length;
+      const bucket = counts.failed > 0 ? 0 : counts.ready > 0 ? 1 : done ? 3 : 2;
+      return {
+        epic,
+        key: epicKey(epic),
+        cases: [...epic.cases].sort(byStatus),
+        counts,
+        simulated: epic.cases.filter((c) => c.execution?.kind === "simulated").length,
+        runnable: epic.cases.filter((c) => c.runnable).map((c) => c.id),
+        activity,
+        bucket,
+        lastRun,
+        i,
+      };
+    })
+    .sort((a, b) => a.bucket - b.bucket || b.activity - a.activity || a.i - b.i)
+    .map(({ i: _i, ...s }) => s);
+}
+
+/** Previous / Next with "Page x of y". Renders nothing when everything fits. */
+function PageNav({ page, pages, onPage, label }: { page: number; pages: number; onPage: (p: number) => void; label: string }) {
+  if (pages <= 1) return null;
+  return (
+    <nav className="pager tests-pager" aria-label={label}>
+      <button type="button" className="secondary" disabled={page <= 1} onClick={() => onPage(page - 1)}>
+        Previous
+      </button>
+      <span className="muted">
+        Page {page} of {pages}
+      </span>
+      <button type="button" className="secondary" disabled={page >= pages} onClick={() => onPage(page + 1)}>
+        Next
+      </button>
+    </nav>
+  );
+}
 
 function TestsList() {
   const { projectId, projects, setProject, loading } = useProject();
+  const [params, setParams] = useSearchParams();
   const [tab, setTab] = useState<"tests" | "ask" | "runs">("tests");
   const q = useQuery({
     queryKey: ["tests", projectId],
@@ -128,29 +216,73 @@ function TestsList() {
     enabled: Boolean(projectId),
   });
   const runs = useRuns(projectId);
-  const [search, setSearch] = useState("");
-  const [status, setStatus] = useState<Filter>("all");
-  const [kind, setKind] = useState<KindFilter>("all");
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [shown, setShown] = useState<Record<string, number>>({});
   const start = useStartRun(projectId);
-  useEffect(() => setPicked(new Set()), [projectId]);
+  const top = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setPicked(new Set());
+    setShown({});
+  }, [projectId]);
+
+  // The view lives in the link, so back and refresh keep it.
+  const search = params.get("q") ?? "";
+  const status = (params.get("result") ?? "all") as Filter;
+  const kind = (params.get("how") ?? "all") as KindFilter;
+  const opened = new Set((params.get("open") ?? "").split(",").filter(Boolean));
+  const pageParam = Math.max(1, Number(params.get("page")) || 1);
+  const edit = (change: (p: URLSearchParams) => void, push = false) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        change(next);
+        return next;
+      },
+      { replace: !push },
+    );
+  const setFilter = (name: "q" | "result" | "how", value: string) =>
+    edit((p) => {
+      if (!value || value === "all") p.delete(name);
+      else p.set(name, value);
+      p.delete("page");
+    });
+  const goTo = (page: number) => {
+    edit((p) => (page <= 1 ? p.delete("page") : p.set("page", String(page))), true);
+    top.current?.scrollIntoView?.({ block: "start" });
+  };
+  const toggleEpic = (key: string) =>
+    edit((p) => {
+      const next = new Set((p.get("open") ?? "").split(",").filter(Boolean));
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      if (next.size) p.set("open", [...next].join(","));
+      else p.delete("open");
+    });
 
   const data = q.data;
-  const runList = runs.data?.runs ?? [];
+  const runList = useMemo(() => runs.data?.runs ?? [], [runs.data]);
   const hasSim = Boolean(data?.repos.some((r) => r.sim));
   const all = useMemo(() => (data?.epics ?? []).flatMap((e) => e.cases), [data]);
+  const summaries = useMemo(() => summarise(data?.epics ?? [], runList), [data, runList]);
   const needle = search.trim().toLowerCase();
-  const groups = (data?.epics ?? [])
-    .map((e) => ({
-      ...e,
-      cases: e.cases.filter(
-        (c) =>
-          (status === "all" || c.status === status) &&
-          (kind === "all" || c.execution?.kind === kind) &&
-          (!needle || c.title.toLowerCase().includes(needle) || e.title.toLowerCase().includes(needle)),
-      ),
-    }))
-    .filter((e) => e.cases.length > 0);
+  const filtering = Boolean(needle) || status !== "all" || kind !== "all";
+  const matches = useMemo(
+    () =>
+      filtering
+        ? summaries
+            .flatMap((s) => s.cases.map((c) => ({ c, epic: s.epic.title, epicHit: s.epic.title.toLowerCase().includes(needle) })))
+            .filter(
+              ({ c, epicHit }) =>
+                (status === "all" || c.status === status) && (kind === "all" || c.execution?.kind === kind) && (!needle || epicHit || c.title.toLowerCase().includes(needle)),
+            )
+            .sort((a, b) => byStatus(a.c, b.c))
+        : [],
+    [filtering, summaries, needle, status, kind],
+  );
+  const size = filtering ? MATCHES_PER_PAGE : EPICS_PER_PAGE;
+  const total = filtering ? matches.length : summaries.length;
+  const pages = Math.max(1, Math.ceil(total / size));
+  const page = Math.min(pageParam, pages);
   const count = (s: TestCaseStatus) => all.filter((c) => c.status === s).length;
   const toggle = (id: string) =>
     setPicked((p) => {
@@ -166,6 +298,42 @@ function TestsList() {
         setTab("runs");
       },
     });
+  const canPick = Boolean(data?.canRun && hasSim);
+
+  const caseRow = (c: TestCaseListRow, epic?: string) => {
+    const last = lastResult(c, runList);
+    const selectable = Boolean(data?.canRun && c.runnable);
+    return (
+      <li key={c.id} className="tests-row">
+        {canPick && (
+          <input
+            type="checkbox"
+            checked={picked.has(c.id)}
+            disabled={!selectable}
+            onChange={() => toggle(c.id)}
+            aria-label={`Select ${c.title}`}
+            title={selectable ? undefined : "Only simulated tests can run here"}
+          />
+        )}
+        <div className="tests-row-main">
+          <Link to={`/tests/${c.id}?project=${projectId}`} className="wrap-anywhere">
+            {c.title}
+          </Link>
+          {epic && <div className="muted tests-row-epic wrap-anywhere">{epic}</div>}
+          <div className="meta">
+            <StatusChip status={c.status} />
+            <KindChip c={c} />
+            {last && <span className={last.failed ? "tests-last failed" : "tests-last"}>{last.text}</span>}
+          </div>
+        </div>
+        {selectable && (
+          <button type="button" className="secondary" disabled={start.isPending} onClick={() => run([c.id])} aria-label={`Run ${c.title}`}>
+            Run
+          </button>
+        )}
+      </li>
+    );
+  };
 
   return (
     <div className="tests-page">
@@ -208,9 +376,9 @@ function TestsList() {
                 {count("passed")} passed · {count("failed")} failed · {count("ready")} ready to run · {count("waiting")} not ready
                 {count("skipped") > 0 ? ` · ${count("skipped")} skipped` : ""}
               </p>
-              <div className="tests-filters">
-                <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search tests" aria-label="Search tests" />
-                <select value={status} onChange={(e) => setStatus(e.target.value as Filter)} aria-label="Result">
+              <div className="tests-filters" ref={top}>
+                <input type="search" value={search} onChange={(e) => setFilter("q", e.target.value)} placeholder="Search tests" aria-label="Search tests" />
+                <select value={status} onChange={(e) => setFilter("result", e.target.value)} aria-label="Result">
                   <option value="all">Any result</option>
                   {(Object.keys(STATUS_LABEL) as TestCaseStatus[]).map((s) => (
                     <option key={s} value={s}>
@@ -218,58 +386,74 @@ function TestsList() {
                     </option>
                   ))}
                 </select>
-                <select value={kind} onChange={(e) => setKind(e.target.value as KindFilter)} aria-label="How it runs">
+                <select value={kind} onChange={(e) => setFilter("how", e.target.value)} aria-label="How it runs">
                   <option value="all">Simulated or by hand</option>
                   <option value="simulated">Simulated</option>
                   <option value="manual">By hand</option>
                 </select>
               </div>
-              {groups.length === 0 && <p className="muted">No test matches.</p>}
-              {groups.map((g) => (
-                <section className="card tests-epic" key={g.id ?? g.title} aria-label={g.title}>
-                  <h2 className="wrap-anywhere">{g.title}</h2>
+              {filtering ? (
+                <section className="card tests-matches" aria-label="Matching tests">
                   <p className="muted">
-                    <RepoChip fullName={g.repo} />
-                    {!g.open && " · shipped"}
-                    {g.plan && !g.plan.merged && " · plan not merged yet"}
+                    {matches.length === 0 ? "No test matches." : `${matches.length} matching ${matches.length === 1 ? "test" : "tests"}`}
                   </p>
-                  <ul className="tests-list">
-                    {g.cases.map((c) => {
-                      const last = lastResult(c, runList);
-                      const selectable = data.canRun && c.runnable;
-                      return (
-                        <li key={c.id} className="tests-row">
-                          {data.canRun && hasSim && (
-                            <input
-                              type="checkbox"
-                              checked={picked.has(c.id)}
-                              disabled={!selectable}
-                              onChange={() => toggle(c.id)}
-                              aria-label={`Select ${c.title}`}
-                              title={selectable ? undefined : "Only simulated tests can run here"}
-                            />
-                          )}
-                          <div className="tests-row-main">
-                            <Link to={`/tests/${c.id}?project=${projectId}`} className="wrap-anywhere">
-                              {c.title}
-                            </Link>
-                            <div className="meta">
-                              <StatusChip status={c.status} />
-                              <KindChip c={c} />
-                              {last && <span className={last.failed ? "tests-last failed" : "tests-last"}>{last.text}</span>}
-                            </div>
-                          </div>
-                          {selectable && (
-                            <button type="button" className="secondary" disabled={start.isPending} onClick={() => run([c.id])} aria-label={`Run ${c.title}`}>
-                              Run
-                            </button>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
+                  {matches.length > 0 && <ul className="tests-list">{matches.slice((page - 1) * size, page * size).map((m) => caseRow(m.c, m.epic))}</ul>}
                 </section>
-              ))}
+              ) : (
+                <ul className="tests-epics">
+                  {summaries.slice((page - 1) * size, page * size).map((s) => {
+                    const open = opened.has(s.key);
+                    const limit = shown[s.key] ?? CASES_PER_EPIC;
+                    const left = s.cases.length - limit;
+                    const parts = STATUS_ORDER.filter((x) => s.counts[x] > 0).map((x) => `${s.counts[x]} ${SHORT[x]}`);
+                    const groupRun = s.runnable.length > 0 && Boolean(data.canRun);
+                    const panel = `tests-epic-${s.key}`;
+                    return (
+                      <li key={s.key}>
+                        <section className={`card tests-epic${open ? " open" : ""}`} aria-label={s.epic.title}>
+                          <button type="button" className="tests-epic-head" aria-expanded={open} aria-controls={panel} onClick={() => toggleEpic(s.key)}>
+                            <span className="tests-epic-caret" aria-hidden="true">
+                              {open ? "▾" : "▸"}
+                            </span>
+                            <span className="tests-epic-title wrap-anywhere">{s.epic.title}</span>
+                          </button>
+                          <div className="meta tests-epic-meta">
+                            <RepoChip fullName={s.epic.repo} />
+                            <span className={s.counts.failed ? "tests-fail" : undefined}>{parts.join(" · ")}</span>
+                            {s.simulated > 0 && <span className="muted">{s.simulated} simulated</span>}
+                            {s.lastRun && (
+                              <span className={s.lastRun.failed ? "tests-last failed" : "tests-last"}>
+                                {s.lastRun.text}
+                                {s.lastRun.at ? ` · ${new Date(s.lastRun.at).toLocaleString()}` : ""}
+                              </span>
+                            )}
+                            {!s.epic.open && <span className="muted">shipped</span>}
+                            {s.epic.plan && !s.epic.plan.merged && <span className="muted">plan not merged yet</span>}
+                          </div>
+                          {open && (
+                            <div id={panel}>
+                              {groupRun && (
+                                <div className="dep-actions tests-epic-actions">
+                                  <button type="button" className="secondary" disabled={start.isPending} onClick={() => run(s.runnable)}>
+                                    Run this epic's simulated tests ({s.runnable.length})
+                                  </button>
+                                </div>
+                              )}
+                              <ul className="tests-list">{s.cases.slice(0, limit).map((c) => caseRow(c))}</ul>
+                              {left > 0 && (
+                                <button type="button" className="secondary tests-more" onClick={() => setShown((m) => ({ ...m, [s.key]: limit + CASES_PER_EPIC }))}>
+                                  Show {Math.min(CASES_PER_EPIC, left)} more ({left} left)
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </section>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              <PageNav page={page} pages={pages} onPage={goTo} label={filtering ? "Pages of matching tests" : "Pages of epics"} />
               {start.error && <p className="banner error">{(start.error as Error).message}</p>}
               {picked.size > 0 && (
                 <div className="tests-runbar" role="region" aria-label="Selected tests">

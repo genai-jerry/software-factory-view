@@ -64,9 +64,19 @@ export function caseTitle(title: string): string {
   return title.replace(/^test\([^)]*\):?\s*(?:ST|TC)-\d+\s*[:.—–-]?\s*/i, "").trim() || title;
 }
 
-/** An epic's title without its factory prefix (`feat(9): …`), as the rest of Compass shows it. */
-function epicTitle(title: string): string {
-  return title.replace(/^[a-z]+\(\d+\):\s*/i, "").trim() || title;
+/**
+ * An epic's title without its factory prefix (`feat(9): …`), as the rest of
+ * Compass shows it, and without the quotes or stray punctuation an idea's
+ * title can carry around it (`"Automatic detection of spammed lines`).
+ */
+export function epicTitle(title: string): string {
+  const words = title
+    .replace(/^[a-z]+\(\d+\):\s*/i, "")
+    .trim()
+    .replace(/^[\s"'`“”‘’«»:;,.\-–—]+/, "")
+    .replace(/[\s"'`“”‘’«»:;,\-–—]+$/, "")
+    .trim();
+  return words || title.trim() || title;
 }
 
 export interface TestCaseDto {
@@ -87,6 +97,22 @@ export interface TestCaseDto {
   scenarioPath: string | null;
   /** Can be started from here: a simulated case in a repo whose environment names a run repo. */
   runnable: boolean;
+  /** When the case last changed on GitHub (ISO). */
+  updatedAt: string;
+}
+
+/**
+ * A case as the list needs it: no GitHub link, label, plan id, scenario path
+ * or failing steps — the single-test endpoint carries those. Keeps a large
+ * project's list (hundreds of cases) light.
+ */
+export type TestCaseListRow = Omit<TestCaseDto, "htmlUrl" | "state" | "caseId" | "scenarioPath" | "simulated"> & {
+  simulated: Omit<SimulatedVerdict, "failures" | "sha"> | null;
+};
+
+export function listRow(c: TestCaseDto): TestCaseListRow {
+  const { htmlUrl: _h, state: _s, caseId: _c, scenarioPath: _p, simulated, ...rest } = c;
+  return { ...rest, simulated: simulated ? { run: simulated.run, runUrl: simulated.runUrl, result: simulated.result } : null };
 }
 
 export interface SimRepoDetails extends SimulateDetails {
@@ -227,6 +253,7 @@ export async function loadProjectTests(deps: AppDeps, ctx: RequestCtx, projectId
       scenario,
       scenarioPath: scenario && sim ? `${sim.pack}/${scenario}.json` : null,
       runnable: Boolean(scenario && sim),
+      updatedAt: c.ghUpdatedAt.toISOString(),
     });
   }
   // Open epics first, then by title.
@@ -411,7 +438,11 @@ export function registerProjectTestRoutes(app: FastifyInstance, deps: AppDeps): 
     const found = await loadProjectTests(deps, ctx, req.query.project, userClient(deps, ctx));
     if (!found) return reply.code(404).send({ error: "project not found" });
     const role = await orgRole(deps, ctx, found.project.orgId);
-    return { ...found, canRun: canWrite(role) && found.repos.some((r) => r.sim !== null) };
+    return {
+      ...found,
+      epics: found.epics.map((e) => ({ ...e, cases: e.cases.map(listRow) })),
+      canRun: canWrite(role) && found.repos.some((r) => r.sim !== null),
+    };
   });
 
   app.get<{ Params: { id: string } }>("/api/tests/cases/:id", async (req, reply) => {
