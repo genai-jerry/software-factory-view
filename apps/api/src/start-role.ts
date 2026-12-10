@@ -3,7 +3,6 @@ import { estates } from "@console/db";
 import { eq } from "drizzle-orm";
 import type { AppDeps } from "./context.js";
 import { dispatchFactoryRole, type OrchestratorDispatch } from "./orchestrator-dispatch.js";
-import { readRetainedAgentSecrets } from "./orchestrator-secrets.js";
 
 /**
  * The role the factory runs on its own at each epic state that waits on the
@@ -21,7 +20,8 @@ export const ROLE_FOR_STATE: Record<string, string> = {
 /**
  * Start one factory role on an issue through the orchestrator, the way the
  * profiler is started from onboarding: a fresh installation token so the role
- * can write as the App, plus the retained agent secrets.
+ * can write as the App. No Claude credential rides along: the orchestrator
+ * fetches the work owner's personal token from Compass before the run.
  */
 export async function startFactoryRole(
   deps: AppDeps,
@@ -40,7 +40,6 @@ export async function startFactoryRole(
   } catch {
     /* the orchestrator can still mint its own token from a real App key */
   }
-  const secrets = await readRetainedAgentSecrets(deps, args.orgId);
   return dispatchFactoryRole(deps.cfg, {
     owner: args.owner,
     repo: args.repo,
@@ -49,6 +48,5 @@ export async function startFactoryRole(
     githubToken,
     githubTokenExpiresAt,
     installationId: estate?.installationId,
-    ...secrets,
   });
 }

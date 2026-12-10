@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app.js";
 import type { AppDeps } from "../src/context.js";
+import { savePersonalToken } from "../src/personal-token.js";
 
 /**
  * The profile step. It is the one onboarding step the Console cannot do itself
@@ -181,17 +182,22 @@ describe("the profile step", () => {
     expect(calls.some((c) => c.includes("/repos/") && c.startsWith("POST"))).toBe(false);
   });
 
-  it("when Software Factory is selected, starts from a langgraph claim and a Console-stored token", async () => {
+  it("when Software Factory is selected, asks for the person's own token before filing anything", async () => {
     await deps.dbh.db.update(orgs).set({ orchestrator: "software-factory" }).where(eq(orgs.id, orgId));
-    const secret = await app.inject({
-      method: "POST",
-      url: `/api/repos/${repoId}/onboarding/secret`,
-      headers: { cookie, "x-console-csrf": "1", "content-type": "application/json" },
-      payload: { name: "ANTHROPIC_API_KEY", value: "sk-ant-console" },
-    });
-    expect(secret.statusCode).toBe(200);
-    expect(secret.json()).toMatchObject({ stored: true, githubActions: false });
-    expect(calls.some((c) => c.includes("/actions/secrets"))).toBe(false);
+    reply(
+      "factory-orchestrator.json",
+      { content: Buffer.from(JSON.stringify({ engine: "langgraph" })).toString("base64"), sha: "o1", encoding: "base64" },
+    );
+    const res = await post();
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ needsToken: true });
+    expect(calls.some((c) => c.includes("/repos/") && c.startsWith("POST"))).toBe(false);
+  });
+
+  it("when Software Factory is selected, starts from a langgraph claim and the person's own token", async () => {
+    await deps.dbh.db.update(orgs).set({ orchestrator: "software-factory" }).where(eq(orgs.id, orgId));
+    const me = (await deps.dbh.db.select().from(users))[0]!;
+    await savePersonalToken(deps, me.id, "sk-ant-oat01-alice");
 
     reply(
       "factory-orchestrator.json",
@@ -213,13 +219,8 @@ describe("the profile step", () => {
       ORCHESTRATOR_URL: "http://127.0.0.1:8080",
       ORCHESTRATOR_DISPATCH_TOKEN: "op-token",
     });
-    const secret = await app.inject({
-      method: "POST",
-      url: `/api/repos/${repoId}/onboarding/secret`,
-      headers: { cookie, "x-console-csrf": "1", "content-type": "application/json" },
-      payload: { name: "ANTHROPIC_API_KEY", value: "sk-ant-console" },
-    });
-    expect(secret.statusCode).toBe(200);
+    const me = (await deps.dbh.db.select().from(users))[0]!;
+    await savePersonalToken(deps, me.id, "sk-ant-oat01-alice");
 
     reply(
       "factory-orchestrator.json",
@@ -239,8 +240,13 @@ describe("the profile step", () => {
       github_token: "ghs_x",
       installation_id: 99,
       console_url: "http://localhost:5173",
-      anthropic_api_key: "sk-ant-console",
     });
+    // No Claude credential rides along: the orchestrator fetches the owner's own token.
+    expect(dispatch![1]).not.toHaveProperty("anthropic_api_key");
+    expect(dispatch![1]).not.toHaveProperty("claude_code_oauth_token");
+    // The person who asked owns the run.
+    const opened = (await deps.dbh.db.select().from(auditLog)).filter((a) => a.action === "work.add");
+    expect(opened.map((a) => [a.target, a.actorUserId])).toEqual([["acme/api#7", me.id]]);
     // The orchestrator holds this token across a queue and a role that can run
     // for 45 minutes, so it is told the real expiry instead of assuming one.
     expect(typeof (dispatch![1] as Record<string, unknown>).github_token_expires_at).toBe("string");

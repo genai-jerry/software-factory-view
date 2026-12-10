@@ -992,3 +992,58 @@ export const simTestRuns = pgTable(
   },
   (t) => [index("sim_test_runs_project").on(t.orgId, t.projectId, t.dispatchedAt)],
 );
+
+/* ------------------------------ personal subscription tokens ------------------------------ */
+
+/**
+ * A person's own Claude subscription token (`claude setup-token`), sealed with
+ * CONSOLE_MASTER_KEY. Agent work runs only on the token of whoever started it;
+ * the org-wide agent token is no longer used for runs. Never sent to the browser.
+ */
+export const userAgentTokens = pgTable("user_agent_tokens", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  encryptedToken: text("encrypted_token").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+});
+
+/** Who started a background ask: the orchestrator fetches that person's token by ask id. */
+export const askOwners = pgTable(
+  "ask_owners",
+  {
+    askId: text("ask_id").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    orgId: uuid("org_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("ask_owners_created").on(t.createdAt)],
+);
+
+/**
+ * Work the orchestrator could not start for want of a token: `userId` is the
+ * owner who has none, null when the work has no owner in Compass. One row per
+ * issue; cleared when the owner saves a token or a run gets its token.
+ */
+export const tokenWaits = pgTable(
+  "token_waits",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => orgs.id, { onDelete: "cascade" }),
+    repo: text("repo").notNull(),
+    issueNumber: integer("issue_number").notNull(),
+    issueId: uuid("issue_id").references(() => issues.id, { onDelete: "set null" }),
+    rootIssueId: uuid("root_issue_id").references(() => issues.id, { onDelete: "set null" }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    notifiedAt: timestamp("notified_at", { withTimezone: true }),
+  },
+  (t) => [uniqueIndex("token_waits_issue").on(t.repo, t.issueNumber), index("token_waits_user").on(t.userId), index("token_waits_root").on(t.rootIssueId)],
+);

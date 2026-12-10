@@ -16,7 +16,8 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { requireAuth, userClient, type AppDeps, type RequestCtx } from "../context.js";
 import { dispatchFactoryRole, syncDispatchStatus } from "../orchestrator-dispatch.js";
-import { orgHasRetainedAgentSecret, readRetainedAgentSecrets, retainOrchestratorSecret } from "../orchestrator-secrets.js";
+import { retainOrchestratorSecret } from "../orchestrator-secrets.js";
+import { NEEDS_TOKEN, personalTokenMeta } from "../personal-token.js";
 
 /**
  * Onboarding (spec 03): idempotent steps that report found / created / fixed,
@@ -443,11 +444,9 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: AppDeps): v
               "the enablement PR is not merged yet — the Software Factory orchestrator only claims a repo whose default branch has `.github/factory-orchestrator.json` with engine langgraph. Merge it, then run this step.",
           });
         }
-        if (!(await orgHasRetainedAgentSecret(deps, repo.orgId))) {
-          return reply.code(409).send({
-            error:
-              "no ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN stored in the Console — GitHub Actions is disabled, so the orchestrator cannot read a repo Actions secret. Run the secret step first.",
-          });
+        // The Profiler runs on the token of the person who asks for it.
+        if (!(await personalTokenMeta(deps, ctx.userId)).set) {
+          return reply.code(409).send({ error: NEEDS_TOKEN, needsToken: true });
         }
       }
 
@@ -471,6 +470,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: AppDeps): v
         // nothing.
         await user.removeLabel(owner, name, found.number, PROFILE_LABEL.name);
         await user.addLabels(owner, name, found.number, [PROFILE_LABEL.name]);
+        await recordOpener(deps, repo.orgId, ctx.userId, `${owner}/${name}#${found.number}`, found.html_url);
         // requestedAt is the attribution window: the worker only pins Actions
         // runs (and their failures) to this step when they started after it.
         // A fresh detail object on purpose — every ask starts a clean story.
@@ -489,6 +489,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: AppDeps): v
         labels: [PROFILE_LABEL.name],
         body: PROFILE_ISSUE_BODY,
       });
+      await recordOpener(deps, repo.orgId, ctx.userId, `${owner}/${name}#${issue.number}`, issue.html_url);
       const detail = {
         issueNumber: issue.number,
         issueUrl: issue.html_url,
@@ -642,13 +643,14 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: AppDeps): v
             ? "`.github/factory-orchestrator.json` claims the Software Factory orchestrator"
             : "GitHub Actions is disabled — merge an enablement PR that sets `.github/factory-orchestrator.json` engine to langgraph",
         );
-        const retained = await orgHasRetainedAgentSecret(deps, repo.orgId);
+        // Runs use the personal token of whoever started the work; the check is yours.
+        const mine = (await personalTokenMeta(deps, ctx.userId)).set;
         push(
-          "console-secret",
-          retained,
-          retained
-            ? "ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN stored in the Console for the orchestrator"
-            : "neither agent token is stored in the Console — GitHub Actions is disabled so Actions secrets are not used",
+          "personal-token",
+          mine,
+          mine
+            ? "your subscription token is saved in Compass: work you start runs on it"
+            : "you have not saved your subscription token: work you start waits until you add it (Your token)",
         );
       }
 
@@ -938,6 +940,14 @@ async function isRepoAdminOnGitHub(deps: AppDeps, ctx: RequestCtx, fullName: str
   }
 }
 
+/**
+ * The person who asked for the profile owns its run: the orchestrator runs
+ * the Profiler on their token. The same audit row Add work writes.
+ */
+async function recordOpener(deps: AppDeps, orgId: string, userId: string, target: string, htmlUrl: string): Promise<void> {
+  await deps.dbh.db.insert(auditLog).values({ orgId, actorUserId: userId, action: "work.add", target, payload: { htmlUrl, kind: "profile" } });
+}
+
 async function dispatchProfiler(
   deps: AppDeps,
   orgId: string,
@@ -958,7 +968,7 @@ async function dispatchProfiler(
   } catch {
     /* orchestrator can still mint its own JWT if it has a real App key */
   }
-  const secrets = await readRetainedAgentSecrets(deps, orgId);
+  void orgId; // the orchestrator fetches the run owner's personal token from Compass
   return dispatchFactoryRole(deps.cfg, {
     owner,
     repo,
@@ -967,7 +977,6 @@ async function dispatchProfiler(
     githubToken,
     githubTokenExpiresAt,
     installationId,
-    ...secrets,
   });
 }
 

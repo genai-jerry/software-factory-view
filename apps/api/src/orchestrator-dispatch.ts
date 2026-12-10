@@ -503,8 +503,9 @@ const ASK_POLL_MS = [0, 500, 1_000, 2_000, 3_000];
  * show the asker. Callers that must outlive this process (Shape) use
  * submitAsk and fetchAsk themselves.
  */
-export async function askOrchestrator(cfg: ConsoleConfig, body: AskBody): Promise<AskAnswer | OrchestratorProxyError> {
-  const id = randomUUID();
+export async function askOrchestrator(cfg: ConsoleConfig, body: AskBody, opts: { id?: string } = {}): Promise<AskAnswer | OrchestratorProxyError> {
+  // The caller may pick the id, having recorded who asks under it (askAs).
+  const id = opts.id ?? randomUUID();
   const sent = await submitAsk(cfg, id, body);
   if ("legacy" in sent) return askAndHold(cfg, body);
   if ("error" in sent) return sent;

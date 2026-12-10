@@ -943,6 +943,8 @@ export const answers: Record<string, unknown> = {
   [`/api/shape?kind=tests&caseId=${IDS.testCase}`]: { conversations: [] },
   "/api/blocked": { issues: [] },
   "/api/me/telegram": { enabled: true, botUsername: "compass_factory_bot", linked: false },
+  "/api/me/agent-token": { set: true, updatedAt: "2026-12-01T09:00:00Z", lastUsedAt: "2026-12-09T15:30:00Z" },
+  "/api/me/token-waits": { waits: [] },
   [`/api/orgs/${IDS.org}/tools`]: tools,
   [`/api/orgs/${IDS.org}/models`]: models,
   [`/api/orgs/${IDS.org}/models/available`]: availableModels,

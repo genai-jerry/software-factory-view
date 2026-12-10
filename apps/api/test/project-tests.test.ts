@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app.js";
 import type { AppDeps } from "../src/context.js";
-import { retainOrchestratorSecret } from "../src/orchestrator-secrets.js";
+import { savePersonalToken } from "../src/personal-token.js";
 import { epicTitle } from "../src/routes/project-tests.js";
 import { readTestsProposal, settlePendingAnswers, splitMocks, testsWorkBody } from "../src/routes/shape.js";
 import { TESTS_INSTRUCTIONS } from "../src/shape-prompts.js";
@@ -142,7 +142,8 @@ beforeEach(async () => {
     ghCreatedAt: new Date("2026-12-01T10:00:00Z"),
     ghUpdatedAt: new Date("2026-12-01T10:00:00Z"),
   });
-  await retainOrchestratorSecret(deps, { orgId: org.id, name: "CLAUDE_CODE_OAUTH_TOKEN", value: "claude-token", updatedBy: "alice" });
+  await savePersonalToken(deps, user.id, "claude-token");
+  await savePersonalToken(deps, viewer.id, "claude-token-vic");
   app = await buildApp(deps);
 });
 

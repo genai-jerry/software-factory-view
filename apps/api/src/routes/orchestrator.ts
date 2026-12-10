@@ -14,7 +14,6 @@ import { auditLog, estates, orgs, repos, shapeAttachments, shapeConversations, w
 import { and, desc, eq, like } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { requireAuth, userClient, type AppDeps } from "../context.js";
-import { readRetainedAgentSecrets } from "../orchestrator-secrets.js";
 import {
   dispatchFactoryRole,
   fetchOrchestratorRun,
@@ -233,7 +232,7 @@ export function registerOrchestratorRoutes(app: FastifyInstance, deps: AppDeps):
     } catch {
       /* orchestrator can still mint its own JWT if it has a real App key */
     }
-    const secrets = await readRetainedAgentSecrets(deps, repo.orgId);
+    // No Claude credential: the orchestrator fetches the owner's personal token per run.
     const deliveryGuid = `console-kick-${epic.id}-${randomUUID()}`;
     const result = await postOrchestratorGitHubEvent(deps.cfg, {
       event: "issues",
@@ -241,7 +240,6 @@ export function registerOrchestratorRoutes(app: FastifyInstance, deps: AppDeps):
       deliveryGuid,
       githubToken,
       githubTokenExpiresAt,
-      ...secrets,
     });
     if ("skipped" in result) {
       return reply.code(502).send({
@@ -328,7 +326,6 @@ export function registerOrchestratorRoutes(app: FastifyInstance, deps: AppDeps):
         } catch {
           /* the orchestrator can still mint its own JWT if it has a real App key */
         }
-        const secrets = await readRetainedAgentSecrets(deps, repo.orgId);
         const result = await dispatchFactoryRole(deps.cfg, {
           owner,
           repo: name,
@@ -337,7 +334,6 @@ export function registerOrchestratorRoutes(app: FastifyInstance, deps: AppDeps):
           githubToken,
           githubTokenExpiresAt,
           installationId: estate.installationId,
-          ...secrets,
         });
         if (result.dispatchError) return reply.code(502).send({ error: result.dispatchError });
         started = { engine: "software-factory", detail: result.dispatchId ? `run ${result.dispatchId}` : "queued" };

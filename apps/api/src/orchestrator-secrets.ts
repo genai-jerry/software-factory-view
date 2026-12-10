@@ -51,15 +51,10 @@ export async function listRetainedSecretMeta(
     }));
 }
 
-export async function orgHasRetainedAgentSecret(deps: AppDeps, orgId: string): Promise<boolean> {
-  const rows = await deps.dbh.db
-    .select({ name: orchestratorSecrets.name })
-    .from(orchestratorSecrets)
-    .where(eq(orchestratorSecrets.orgId, orgId));
-  return rows.some((r) => r.name === "ANTHROPIC_API_KEY" || r.name === "CLAUDE_CODE_OAUTH_TOKEN");
-}
-
-/** Decrypt the org's retained Claude credentials for a Software Factory dispatch. */
+/**
+ * Decrypt the org's retained credentials. Claude runs no longer use them (each
+ * person's own token does); the Models picker reads the API key from here.
+ */
 export async function readRetainedAgentSecrets(deps: AppDeps, orgId: string): Promise<RetainedAgentSecrets> {
   const key = deps.cfg.CONSOLE_MASTER_KEY;
   if (!key) return {};

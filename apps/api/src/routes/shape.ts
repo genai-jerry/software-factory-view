@@ -15,6 +15,7 @@ import { INVESTIGATE_INSTRUCTIONS, INVESTIGATE_SPEC_INSTRUCTIONS, SHAPE_INSTRUCT
 import { caseTitle, epicNumberOfTitle, loadProjectTests, type ProjectTests } from "./project-tests.js";
 import { openWorkIssue } from "./activity.js";
 import { artifactSources, claudeTokenFor } from "./qa.js";
+import { askAs, recordAskOwner, refuseNoToken } from "../personal-token.js";
 import { askModels } from "../model-settings.js";
 
 /**
@@ -56,7 +57,6 @@ const MAX_DOC_CHARS = 6_000;
 const MAX_SIBLINGS = 8;
 const MAX_MOCK_CHARS = 200_000;
 const MAX_DIAGRAM_CHARS = 50_000;
-const NO_CLAUDE = "Shape needs the factory's Claude sign-in. Store it in Settings.";
 /** A pending answer older than this is one the process lost (a restart mid-call). */
 const STALE_AFTER_MS = 15 * 60_000;
 const LOST = "The answer was lost, probably in a restart. Send it again.";
@@ -920,6 +920,8 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
       // an id kept on the message; collect() fetches it when it is done, in
       // this process or the next.
       const askId = randomUUID();
+      // The person typing owns the ask: the orchestrator runs it on their token.
+      await recordAskOwner(deps, askId, asker?.userId ?? conv.userId, conv.orgId);
       await db.update(shapeMessages).set({ askId }).where(eq(shapeMessages.id, assistantId));
       const sent = await submitAsk(deps.cfg, askId, request);
       if ("ok" in sent) return;
@@ -1025,8 +1027,8 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
           .from(shapeAttachments)
           .where(and(inArray(shapeAttachments.id, attachmentIds), eq(shapeAttachments.conversationId, conv.id)))
       : [];
-    const claudeToken = await claudeTokenFor(deps, conv.orgId);
-    if (!claudeToken) return reply.code(503).send({ error: NO_CLAUDE });
+    const claudeToken = await claudeTokenFor(deps, ctx.userId, { markUsed: true });
+    if (!claudeToken) return refuseNoToken(reply);
 
     const earlier = await messagesOf(conv.id);
     await db.insert(shapeMessages).values({
@@ -1060,8 +1062,8 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     if (!failed || failed.role !== "assistant" || failed.status !== "failed") return reply.code(404).send({ error: "nothing to retry" });
     const question = [...all.slice(0, at)].reverse().find((m) => m.role === "user");
     if (!question) return reply.code(404).send({ error: "nothing to retry" });
-    const claudeToken = await claudeTokenFor(deps, conv.orgId);
-    if (!claudeToken) return reply.code(503).send({ error: NO_CLAUDE });
+    const claudeToken = await claudeTokenFor(deps, ctx.userId, { markUsed: true });
+    if (!claudeToken) return refuseNoToken(reply);
     const ids = (question.attachments ?? []).map((a) => a.id);
     const attachments = ids.length ? await db.select().from(shapeAttachments).where(and(inArray(shapeAttachments.id, ids), eq(shapeAttachments.conversationId, conv.id))) : [];
     const earlier = all.slice(0, at).filter((m) => m.id !== question.id);
@@ -1072,7 +1074,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
   });
 
   /** Write the requirement in the background; the conversation's specStatus says how it went. */
-  async function writeSpec(conv: Owned, messages: Message[], claudeToken: string): Promise<void> {
+  async function writeSpec(conv: Owned, messages: Message[], claudeToken: string, userId: string): Promise<void> {
     try {
       const recentMocks = messages
         .filter((m) => m.role === "assistant")
@@ -1097,14 +1099,13 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         : conv.scope === "project"
           ? `${where} In Affected repositories, say which repositories change and what each one takes on.`
           : where;
-      const got = await askOrchestrator(deps.cfg, {
+      const got = await askAs(deps, { userId, orgId: conv.orgId, token: claudeToken }, {
         ...(owner && name ? { owner, repo: name } : {}),
         question: "Write the requirement from this conversation.",
         mcpServers: await mcpPayloadFor(deps, conv.orgId, conv.projectId),
         models: await askModels(deps, conv.orgId, conv.projectId, conv.kind === "investigate" ? "investigate" : "shape"),
         context: `${await grounding(conv, epic, messages, header)}${recentMocks ? `\n\nMocks the conversation produced:\n\n${recentMocks}` : ""}${recentDiagrams ? `\n\nDiagrams the conversation produced:\n\n${recentDiagrams}` : ""}`,
         instructions: conv.kind === "investigate" ? INVESTIGATE_SPEC_INSTRUCTIONS : SPEC_INSTRUCTIONS,
-        claudeCodeOauthToken: claudeToken,
         mode: conv.kind === "investigate" ? "investigate" : "shape",
         ...(branch ? { branch } : {}),
         repos: await siblings(conv.repoId, conv.projectId, branch),
@@ -1140,10 +1141,10 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     if (conv.specStatus === "pending") return reply.code(409).send({ error: "The requirement is being written." });
     const messages = (await messagesOf(conv.id)).filter((m) => m.status !== "pending" && m.status !== "failed");
     if (messages.length === 0) return reply.code(400).send({ error: "talk about the idea first; there is nothing to write up yet" });
-    const claudeToken = await claudeTokenFor(deps, conv.orgId);
-    if (!claudeToken) return reply.code(503).send({ error: NO_CLAUDE });
+    const claudeToken = await claudeTokenFor(deps, ctx.userId, { markUsed: true });
+    if (!claudeToken) return refuseNoToken(reply);
     await db.update(shapeConversations).set({ specStatus: "pending", specError: null, updatedAt: new Date() }).where(eq(shapeConversations.id, conv.id));
-    track(writeSpec(conv, messages, claudeToken));
+    track(writeSpec(conv, messages, claudeToken, ctx.userId));
     return reply.code(202).send({ specStatus: "pending" });
   });
 

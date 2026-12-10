@@ -10,6 +10,7 @@ import { MissionControl } from "./pages/MissionControl.js";
 import { WorkPage } from "./pages/Work.js";
 import { DecisionsQueuePage } from "./pages/DecisionsQueue.js";
 import { TelegramPage } from "./pages/Telegram.js";
+import { TokenPage } from "./components/PersonalToken.js";
 import { ToolsPage } from "./pages/Tools.js";
 import { ModelsPage } from "./pages/Models.js";
 import { WorkItemPage } from "./pages/WorkItem.js";
@@ -137,6 +138,7 @@ export function App() {
         <Route path="/blocked" element={<BlockedPage />} />
         <Route path="/decisions" element={<DecisionsQueuePage />} />
         <Route path="/telegram" element={<TelegramPage />} />
+        <Route path="/token" element={<TokenPage />} />
         <Route path="/tools" element={<ToolsPage me={user!} />} />
         <Route path="/models" element={<ModelsPage me={user!} />} />
         <Route path="/decision-log" element={<DecisionsPage />} />

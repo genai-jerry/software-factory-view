@@ -448,14 +448,15 @@ describe("issue-scoped Q&A", () => {
     expect(body.enabled).toBe(false);
   });
 
-  it("503s an ask without the insight key, 404s a foreign issue", async () => {
+  it("asks for the person's own token when there is neither it nor an insight key, 404s a foreign issue", async () => {
     const ask = await app.inject({
       method: "POST",
       url: `/api/issues/${id.waiting}/qa`,
       headers: { cookie, "x-console-csrf": "1", "content-type": "application/json" },
       payload: { question: "Why is this blocked?" },
     });
-    expect(ask.statusCode).toBe(503);
+    expect(ask.statusCode).toBe(409);
+    expect(ask.json()).toMatchObject({ needsToken: true });
     const foreign = await app.inject({
       method: "POST",
       url: `/api/issues/${id.foreign}/qa`,
