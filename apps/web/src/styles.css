@@ -1944,3 +1944,8 @@ ol.run-events li > span { min-width: 0; }
 .tests-run-cases { margin: 0.3rem 0 0; padding-left: 1.2rem; }
 .tests-chat .shape-messages { min-height: 0; max-height: 60vh; }
 .tests-chat .shape-suggestions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0; }
+
+/* Your subscription token: the form takes the full width on a phone; the token never wraps the page. */
+.personal-token-form input { width: 100%; max-width: 32rem; font-family: var(--font-mono); margin: 0.25rem 0 0.5rem; }
+.personal-token code { overflow-wrap: anywhere; }
+.token-needed, .token-wait { margin-bottom: 0.75rem; }

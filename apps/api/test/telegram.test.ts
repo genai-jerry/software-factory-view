@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { CredentialStore, encryptSecret, loadConfig } from "@console/core";
+import { savePersonalToken } from "../src/personal-token.js";
 import {
   estates,
   issues,
@@ -162,6 +163,8 @@ beforeAll(async () => {
   const org = (await d.insert(orgs).values({ name: "acme" }).returning())[0]!;
   await d.insert(memberships).values({ orgId: org.id, userId: alice.id, role: "owner" });
   await d.insert(sessions).values({ id: "sess-1", userId: alice.id, expiresAt: new Date(Date.now() + 3600_000) });
+  // The person linked to the chat: discussions run on her own token.
+  await savePersonalToken(deps, alice.id, "sk-ant-oat01-alice");
   const estate = (await d.insert(estates).values({ orgId: org.id, name: "acme", installationId: 1 }).returning())[0]!;
   const repo = (await d.insert(repos).values({ orgId: org.id, estateId: estate.id, ghNodeId: "R1", fullName: "acme/app" }).returning())[0]!;
   const epic = (

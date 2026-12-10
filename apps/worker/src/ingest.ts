@@ -1,5 +1,4 @@
 import {
-  decryptSecret,
   githubActionsEnabled,
   postOrchestratorGitHubEvent,
   InstallationClient,
@@ -11,7 +10,7 @@ import {
   type GhPull,
   type GhWorkflowRun,
 } from "@console/core";
-import { estates, issues, orchestratorSecrets, orgs, repos, webhookDeliveries, type Db } from "@console/db";
+import { estates, issues, orgs, repos, webhookDeliveries, type Db } from "@console/db";
 import { and, eq } from "drizzle-orm";
 import {
   ensureRepo,
@@ -202,14 +201,14 @@ async function maybeForwardToOrchestrator(
       /* orchestrator can still mint its own JWT if it has a real App key */
     }
   }
-  const secrets = await agentSecretsForOrg(db, cfg, repo.orgId);
+  // No Claude credential is forwarded: the orchestrator fetches the work
+  // owner's personal token from Compass before each run.
   const result = await postOrchestratorGitHubEvent(cfg, {
     event: job.event,
     payload: job.payload,
     deliveryGuid: job.deliveryGuid,
     githubToken,
     githubTokenExpiresAt,
-    ...secrets,
   });
   if ("skipped" in result) return;
   if ("error" in result) {
@@ -218,21 +217,6 @@ async function maybeForwardToOrchestrator(
   console.log(
     `forwarded ${job.event} ${job.deliveryGuid} to orchestrator queued=${result.queued}`,
   );
-}
-
-async function agentSecretsForOrg(
-  db: Db,
-  cfg: ConsoleConfig,
-  orgId: string,
-): Promise<{ anthropicApiKey?: string; claudeCodeOauthToken?: string }> {
-  if (!cfg.CONSOLE_MASTER_KEY) return {};
-  const rows = await db.select().from(orchestratorSecrets).where(eq(orchestratorSecrets.orgId, orgId));
-  const out: { anthropicApiKey?: string; claudeCodeOauthToken?: string } = {};
-  for (const row of rows) {
-    if (row.name === "ANTHROPIC_API_KEY") out.anthropicApiKey = decryptSecret(row.encryptedValue, cfg.CONSOLE_MASTER_KEY);
-    if (row.name === "CLAUDE_CODE_OAUTH_TOKEN") out.claudeCodeOauthToken = decryptSecret(row.encryptedValue, cfg.CONSOLE_MASTER_KEY);
-  }
-  return out;
 }
 
 async function maybeRefreshArtifacts(

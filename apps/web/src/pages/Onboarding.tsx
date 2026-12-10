@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { OrchestratorRunModal, runPhase, useLiveOrchestratorRun } from "../components/OrchestratorRunView.js";
@@ -954,9 +955,9 @@ function RepoOnboarding({
                   </>
                 ) : (
                   <>
-                    Stored in the Console for the Software Factory orchestrator (Claude Code OAuth and the Anthropic API
-                    key are different credentials). GitHub Actions is disabled, so this is never written as an Actions
-                    secret.
+                    Stored in the Console for the Software Factory orchestrator. The Claude credentials here are no longer
+                    used for runs: each person&apos;s work runs on their own subscription token, set in{" "}
+                    <Link to="/token">Your token</Link>.
                   </>
                 )}{" "}
                 {typeof repo.steps["secrets"]?.detail["name"] === "string" && (

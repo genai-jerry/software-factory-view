@@ -8,8 +8,8 @@ import { readRetainedAgentSecrets } from "./orchestrator-secrets.js";
  * With a stored API key, Compass asks the Models API (GET /v1/models) which
  * models that key can use. A Claude Code sign-in (CLAUDE_CODE_OAUTH_TOKEN) is
  * never sent to the API: a subscription token is for the Claude Code binary
- * alone (Claude Code's legal and compliance terms), so with only a sign-in
- * stored the picker offers KNOWN_MODELS, written here, and a person can still
+ * alone (Claude Code's legal and compliance terms), so without an API key
+ * the picker offers KNOWN_MODELS, written here, and a person can still
  * type any other id. The orchestrator's own probe decides at run time whether
  * a model is reachable. Listed per org for ten minutes; a failure is said, not
  * cached.
@@ -49,12 +49,10 @@ export function forgetListedModels(): void {
 export async function listAvailableModels(deps: AppDeps, orgId: string, opts: { refresh?: boolean } = {}): Promise<Available> {
   const hit = cache.get(orgId);
   if (hit && !opts.refresh && Date.now() - hit.at < TTL_MS) return hit.value;
-  const secrets = await readRetainedAgentSecrets(deps, orgId);
-  const token = secrets.claudeCodeOauthToken?.trim();
-  const key = secrets.anthropicApiKey?.trim();
-  if (!token && !key) {
-    return { ok: false, error: "No Claude credential is stored for the factory yet. Add a Claude sign-in or API key in Settings, then list again." };
-  }
+  // Only an org API key is ever sent to the Models API. Subscription tokens
+  // (the org's old one, or anyone's personal one) never are; without a key the
+  // picker offers the known models, which needs no credential at all.
+  const key = (await readRetainedAgentSecrets(deps, orgId)).anthropicApiKey?.trim();
   if (!key) return { ok: true, source: "known", models: [...KNOWN_MODELS], listedAt: new Date().toISOString() };
   // Credentials come only from what the org stored, never from this server's environment.
   const client = new Anthropic({ apiKey: key, authToken: null, maxRetries: 1, timeout: 15_000 });

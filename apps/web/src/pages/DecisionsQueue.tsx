@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { ApiError, api } from "../api.js";
 import { AskAboutQuestion } from "../components/AskAboutQuestion.js";
 import { RepoChip } from "../components/RepoChip.js";
+import { TokenWaitCards, useTokenWaits } from "../components/PersonalToken.js";
 import { useFocus } from "../lib/filter.js";
 import { ROLE_START_STATE, STAGE_LABEL, decisionCards, isRoleStart, roleStartLine, type WorkItem } from "../lib/work.js";
 import type { AttentionEntry, BoardCard, MyWork, RunningItem } from "../types.js";
@@ -27,6 +28,7 @@ export function DecisionsQueuePage() {
     queryFn: () => api.get<{ running: RunningItem[] }>("/api/running"),
     refetchInterval: 15_000,
   });
+  const tokenWaits = useTokenWaits();
   const cards = board.data && myWork.data ? decisionCards(board.data.cards, myWork.data.needsYou, running.data?.running ?? []) : null;
   const tabs = cards ? byRepo(cards) : [];
   const [picked, setPicked] = useState<string | null>(null);
@@ -36,8 +38,9 @@ export function DecisionsQueuePage() {
     <div>
       <h1>Decisions</h1>
       <p className="muted">Everything that waits for you, newest first, one tab per repo. Each card is one decision; the buttons are the whole answer.</p>
+      <TokenWaitCards />
       {(board.isLoading || myWork.isLoading) && <p className="muted">Loading…</p>}
-      {cards && cards.length === 0 && (
+      {cards && cards.length === 0 && (tokenWaits.data?.waits.length ?? 0) === 0 && (
         <div className="card">
           <p className="muted">Nothing is waiting on you. The factory is running.</p>
         </div>

@@ -12,6 +12,7 @@ import { repoColor } from "./RepoChip.js";
 import { Sheet } from "./Sheet.js";
 import { HaltBar } from "./HaltBar.js";
 import { PageErrorBoundary } from "./ErrorBoundary.js";
+import { TokenNeededBar, useTokenWaits } from "./PersonalToken.js";
 import { RunsBadge } from "./RunsBadge.js";
 import { UsageBadge } from "./UsageBadge.js";
 
@@ -61,7 +62,11 @@ export function Shell({
     queryKey: ["board", focus.key],
     queryFn: () => api.get<{ columns: string[]; cards: BoardCard[] }>(`/api/board${focus.qs}`),
   });
-  const inboxCount = board.data && myWork.data ? decisionCards(board.data.cards, myWork.data.needsYou, running.data?.running ?? []).length : 0;
+  // Work waiting for my subscription token is a decision too: add it.
+  const tokenWaits = useTokenWaits();
+  const inboxCount =
+    (board.data && myWork.data ? decisionCards(board.data.cards, myWork.data.needsYou, running.data?.running ?? []).length : 0) +
+    (tokenWaits.data?.waits.length ?? 0);
 
   return (
     <HaltCtx.Provider value={{ halt, setHalt }}>
@@ -92,6 +97,7 @@ export function Shell({
           <nav className="sidenav" aria-label="Primary">
             <PrimaryLinks inboxCount={inboxCount} />
             <div className="sidenav-foot">
+              <NavLink to="/token">Your token</NavLink>
               <NavLink to="/telegram">Telegram</NavLink>
               <NavLink to="/tools">Tools</NavLink>
               <NavLink to="/models">Models</NavLink>
@@ -121,6 +127,7 @@ export function Shell({
             </div>
           </nav>
           <main id="main" className="main" tabIndex={-1}>
+            <TokenNeededBar />
             <PageErrorBoundary>{children}</PageErrorBoundary>
           </main>
         </div>
@@ -171,6 +178,7 @@ const MORE_PATHS = [
   "/decision-log",
   "/onboarding",
   "/telegram",
+  "/token",
   "/tools",
   "/models",
   "/settings",
@@ -288,6 +296,9 @@ function MoreMenu({
         Environments
       </NavLink>
       <EngineerLinks onNavigate={onNavigate} />
+      <NavLink to="/token" onClick={onNavigate}>
+        Your token
+      </NavLink>
       <NavLink to="/telegram" onClick={onNavigate}>
         Telegram
       </NavLink>

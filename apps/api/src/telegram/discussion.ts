@@ -4,8 +4,7 @@ import { comments, estates, issues, repos, telegramConversations } from "@consol
 import { eq } from "drizzle-orm";
 import type { AppDeps } from "../context.js";
 import { loadBlockedMeta } from "../attention.js";
-import { askOrchestrator } from "../orchestrator-dispatch.js";
-import { readRetainedAgentSecrets } from "../orchestrator-secrets.js";
+import { askAs, personalTokenFor } from "../personal-token.js";
 import { askModelsForRepo } from "../model-settings.js";
 
 /**
@@ -95,6 +94,9 @@ function transcript(messages: Msg[]): string {
   return messages.map((m) => `${m.role === "user" ? "Person" : "Assistant"}: ${m.text}`).join("\n\n");
 }
 
+/** Said in the chat when the linked person has no subscription token in Compass. */
+export const NO_TOKEN_TG = "Add your subscription token in Compass first (Your token): Claude runs on your own token.";
+
 export type TurnResult = { ok: true; answer: string; session?: string } | { ok: false; error: string };
 
 /**
@@ -109,9 +111,11 @@ export type TurnResult = { ok: true; answer: string; session?: string } | { ok: 
 export async function ask(deps: AppDeps, conv: Conversation, question: string, instructions: string, opts: { fresh?: boolean } = {}): Promise<TurnResult> {
   const home = await issueHome(deps, conv.issueId);
   if (!home) return { ok: false, error: "the issue is no longer in Compass" };
-  const secrets = await readRetainedAgentSecrets(deps, home.issue.orgId);
+  // The person in the chat is the Compass user linked to it: their token, never the org's.
+  const token = await personalTokenFor(deps, conv.userId, { markUsed: true });
+  if (!token) return { ok: false, error: NO_TOKEN_TG };
   const context = `${await contextFor(deps, home)}\n\n---\n\nThe discussion so far:\n${transcript(conv.messages)}`.slice(-30_000);
-  const got = await askOrchestrator(deps.cfg, {
+  const got = await askAs(deps, { userId: conv.userId, orgId: home.issue.orgId, token }, {
     owner: home.owner,
     repo: home.name,
     question,
@@ -121,8 +125,6 @@ export async function ask(deps: AppDeps, conv: Conversation, question: string, i
     conversation: `tg-${conv.id}`,
     ...(conv.session && !opts.fresh ? { session: conv.session } : {}),
     ...(home.epicNumber ? { branch: `factory/epic-${home.epicNumber}` } : {}),
-    anthropicApiKey: secrets.anthropicApiKey,
-    claudeCodeOauthToken: secrets.claudeCodeOauthToken,
     mcpServers: await mcpPayloadForRepo(deps, home.issue.orgId, home.issue.repoId),
     models: await askModelsForRepo(deps, home.issue.orgId, home.issue.repoId, "ask"),
   });

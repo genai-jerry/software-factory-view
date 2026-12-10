@@ -17,8 +17,7 @@ import {
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { requireAuth, type AppDeps, type RequestCtx } from "../context.js";
-import { askOrchestrator } from "../orchestrator-dispatch.js";
-import { readRetainedAgentSecrets } from "../orchestrator-secrets.js";
+import { NEEDS_TOKEN, askAs, personalTokenFor } from "../personal-token.js";
 import { loadDependencies, loadEpic, loadIssue } from "./read.js";
 import { askModels } from "../model-settings.js";
 
@@ -122,28 +121,19 @@ async function resolveInsight(
   if (deps.cfg.ANTHROPIC_API_KEY) {
     return { provider: "anthropic", apiKey: deps.cfg.ANTHROPIC_API_KEY, model: anthropicModel };
   }
-  if (org) {
-    try {
-      const retained = await readRetainedAgentSecrets(deps, org.id);
-      if (retained.anthropicApiKey) {
-        return { provider: "anthropic", apiKey: retained.anthropicApiKey, model: anthropicModel };
-      }
-    } catch {
-      /* no usable factory key */
-    }
-  }
+  // The org's agent credentials are no longer used for Claude: only the
+  // Insight key set for Ask the Factory, or this server's own.
   return { provider: "anthropic", apiKey: "", model: anthropicModel };
 }
 
 /**
- * The org's Claude subscription token, when one is stored for the factory's
- * agents. It cannot call the API, but the orchestrator's Claude CLI accepts
- * it, so an org that has one asks through the orchestrator (POST /ask) before
- * anything else is tried.
+ * The asker's own Claude subscription token. It cannot call the API, but the
+ * orchestrator's Claude CLI accepts it, so a person who has one asks through
+ * the orchestrator before anything else is tried. Never the org's token.
  */
-export async function claudeTokenFor(deps: AppDeps, orgId: string): Promise<string | undefined> {
+export async function claudeTokenFor(deps: AppDeps, userId: string, opts: { markUsed?: boolean } = {}): Promise<string | undefined> {
   try {
-    return (await readRetainedAgentSecrets(deps, orgId)).claudeCodeOauthToken || undefined;
+    return (await personalTokenFor(deps, userId, opts)) ?? undefined;
   } catch {
     return undefined;
   }
@@ -172,7 +162,7 @@ async function listConversations(
   }
   const org = (await db.select().from(orgs).where(eq(orgs.id, orgId)).limit(1))[0];
   const insight = await resolveInsight(deps, org);
-  const viaClaude = Boolean(await claudeTokenFor(deps, orgId)) && Boolean(deps.cfg.ORCHESTRATOR_URL.trim());
+  const viaClaude = Boolean(await claudeTokenFor(deps, ctx.userId)) && Boolean(deps.cfg.ORCHESTRATOR_URL.trim());
   return {
     conversations: out,
     enabled: viaClaude || Boolean(insight.apiKey),
@@ -205,12 +195,9 @@ async function runAsk(
   // Per-org budget: a paid product shows its costs (spec 01 §5).
   const org = (await db.select().from(orgs).where(eq(orgs.id, opts.orgId)).limit(1))[0]!;
   const insight = await resolveInsight(deps, org);
-  const claudeToken = deps.cfg.ORCHESTRATOR_URL.trim() ? await claudeTokenFor(deps, opts.orgId) : undefined;
+  const claudeToken = deps.cfg.ORCHESTRATOR_URL.trim() ? await claudeTokenFor(deps, ctx.userId, { markUsed: true }) : undefined;
   if (!claudeToken && !insight.apiKey) {
-    return reply.code(503).send({
-      error:
-        "insight service is not configured — store a Claude token for the factory, or set the org's model and API key in Settings",
-    });
+    return reply.code(409).send({ error: NEEDS_TOKEN, needsToken: true });
   }
   if (org.insightUsedTokens >= org.insightBudgetTokens) {
     return reply
@@ -263,14 +250,13 @@ async function runAsk(
       }
       const earlier = history.map((h) => `${h.role === "user" ? "Person" : "You"}: ${h.content}`).join("\n\n");
       const [owner, name] = repo.fullName.split("/") as [string, string];
-      const got = await askOrchestrator(deps.cfg, {
+      const got = await askAs(deps, { userId: ctx.userId, orgId: opts.orgId, token: claudeToken }, {
         owner,
         repo: name,
         question,
         context: `${earlier ? `Earlier in this conversation:\n\n${earlier}\n\n` : ""}${sourcesBlock(sources)}`,
         instructions: CLI_INSTRUCTIONS,
         branch: `factory/epic-${epic.number}`,
-        claudeCodeOauthToken: claudeToken,
         mcpServers: await mcpPayloadFor(deps, repo.orgId, repo.projectId),
         models: await askModels(deps, repo.orgId, repo.projectId, "ask"),
       });

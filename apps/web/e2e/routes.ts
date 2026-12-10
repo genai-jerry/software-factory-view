@@ -33,6 +33,7 @@ export const ROUTES: PhoneRoute[] = [
   { path: "/blocked", url: "/blocked", ready: "Inbox" },
   { path: "/decisions", url: "/decisions", ready: "Intake flow" },
   { path: "/telegram", url: "/telegram", ready: "Connect your chat" },
+  { path: "/token", url: "/token", ready: "Your subscription token" },
   { path: "/tools", url: "/tools", ready: "Production logs and metrics for every service in the estate" },
   { path: "/models", url: "/models", ready: "Implementer" },
   { path: "/decision-log", url: "/decision-log", ready: "Send reminders in the customer's own time zone" },

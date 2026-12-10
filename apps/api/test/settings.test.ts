@@ -154,7 +154,7 @@ describe("org insight settings", () => {
     expect((qa2.json() as { enabled: boolean }).enabled).toBe(false);
   });
 
-  it("enables QA from the retained factory ANTHROPIC_API_KEY", async () => {
+  it("no longer answers QA on the org's retained agent ANTHROPIC_API_KEY: Claude runs on personal tokens", async () => {
     await deps.dbh.db.insert(orchestratorSecrets).values({
       orgId: id.org,
       name: "ANTHROPIC_API_KEY",
@@ -163,9 +163,9 @@ describe("org insight settings", () => {
       updatedAt: new Date(),
     });
     const qa = await app.inject({ method: "GET", url: `/api/epics/${id.epic}/qa`, headers: { cookie: ownerCookie } });
-    expect(qa.json()).toMatchObject({ enabled: true, provider: "anthropic" });
+    expect(qa.json()).toMatchObject({ enabled: false });
     const settings = await app.inject({ method: "GET", url: `/api/orgs/${id.org}/settings`, headers: { cookie: ownerCookie } });
-    expect((settings.json() as { insight: { globalKeyConfigured: boolean } }).insight.globalKeyConfigured).toBe(true);
+    expect((settings.json() as { insight: { globalKeyConfigured: boolean } }).insight.globalKeyConfigured).toBe(false);
     await deps.dbh.db.delete(orchestratorSecrets).where(eq(orchestratorSecrets.orgId, id.org));
   });
 });

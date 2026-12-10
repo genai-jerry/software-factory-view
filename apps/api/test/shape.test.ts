@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app.js";
 import type { AppDeps } from "../src/context.js";
-import { retainOrchestratorSecret } from "../src/orchestrator-secrets.js";
+import { savePersonalToken } from "../src/personal-token.js";
+import { askOwners, userAgentTokens } from "@console/db";
 import { pendingAnswers, settlePendingAnswers, settleStale, splitMocks } from "../src/routes/shape.js";
 import { ASK_GONE } from "../src/orchestrator-dispatch.js";
 import { shapeConversations, shapeMessages } from "@console/db";
@@ -82,7 +83,8 @@ beforeAll(async () => {
   const repo = (await d.insert(repos).values({ orgId: org.id, estateId: estate.id, ghNodeId: "R1", fullName: "acme/app" }).returning())[0]!;
   id.repo = repo.id;
   id.org = org.id;
-  await retainOrchestratorSecret(deps, { orgId: org.id, name: "CLAUDE_CODE_OAUTH_TOKEN", value: "claude-token", updatedBy: "jerry" });
+  // Jerry's own subscription token: Shape runs on the token of the person typing.
+  await savePersonalToken(deps, jerry.id, "claude-token");
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -318,19 +320,39 @@ describe("Shape", () => {
     expect(big.statusCode).toBe(413);
   });
 
-  it("says what is missing when the factory has no Claude sign-in", async () => {
+  it("asks the person for their own subscription token when they have none", async () => {
     const d = deps.dbh.db;
-    const org2 = (await d.insert(orgs).values({ name: "lonely" }).returning())[0]!;
     const jerry = (await d.select().from(users).where(eq(users.login, "jerry")).limit(1))[0]!;
-    await d.insert(memberships).values({ orgId: org2.id, userId: jerry.id, role: "owner" });
-    const estate = (await d.insert(estates).values({ orgId: org2.id, name: "lonely", installationId: 2 }).returning())[0]!;
-    const repo = (await d.insert(repos).values({ orgId: org2.id, estateId: estate.id, ghNodeId: "R2", fullName: "lonely/app" }).returning())[0]!;
-    const created = await app.inject({ method: "POST", url: "/api/shape", headers: headers(jerryCookie), payload: { repoId: repo.id } });
+    await d.delete(userAgentTokens).where(eq(userAgentTokens.userId, jerry.id));
+    const created = await app.inject({ method: "POST", url: "/api/shape", headers: headers(jerryCookie), payload: { repoId: id.repo } });
     const conv = (created.json() as { id: string }).id;
     const res = await app.inject({ method: "POST", url: `/api/shape/${conv}/messages`, headers: headers(jerryCookie), payload: { text: "hello" } });
-    expect(res.statusCode).toBe(503);
-    expect(res.json().error).toContain("Claude sign-in");
+    // The database is shared by the file's tests: put Jerry's token back.
+    await savePersonalToken(deps, jerry.id, "claude-token");
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ needsToken: true });
+    expect(res.json().error).toContain("subscription token");
     void issues;
+    void orgs;
+    void estates;
+    void memberships;
+    void repos;
+  });
+
+  it("records who asked: the orchestrator fetches the asker's token by ask id", async () => {
+    const calls = stubNetwork("Noted.");
+    const created = await app.inject({ method: "POST", url: "/api/shape", headers: headers(jerryCookie), payload: { repoId: id.repo } });
+    const conv = (created.json() as { id: string }).id;
+    await app.inject({ method: "POST", url: `/api/shape/${conv}/messages`, headers: headers(jerryCookie), payload: { text: "A page for tomorrow's calls" } });
+    await settlePendingAnswers();
+    const ask = calls.find((c) => c.url === `${ORCH}/asks`)!;
+    const askId = String(ask.body!.id);
+    const jerry = (await deps.dbh.db.select().from(users).where(eq(users.login, "jerry")).limit(1))[0]!;
+    const row = (await deps.dbh.db.select().from(askOwners).where(eq(askOwners.askId, askId)))[0];
+    expect(row?.userId).toBe(jerry.id);
+    const served = await app.inject({ method: "GET", url: `/api/orchestrator/credential?ask=${askId}`, headers: { authorization: "Bearer dispatch-token" } });
+    expect(served.statusCode).toBe(200);
+    expect(served.json()).toEqual({ env: { CLAUDE_CODE_OAUTH_TOKEN: "claude-token" }, user: { login: "jerry", name: "jerry" } });
   });
 });
 

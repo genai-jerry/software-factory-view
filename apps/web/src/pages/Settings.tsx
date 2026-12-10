@@ -3,6 +3,8 @@ import { useState } from "react";
 import { api, ApiError } from "../api.js";
 import { AppCredentialsForm } from "../components/AppCredentialsForm.js";
 import { RepoChip } from "../components/RepoChip.js";
+import { PersonalTokenSection } from "../components/PersonalToken.js";
+import { Link } from "react-router-dom";
 import type { IngestionLog, Me, OrgSettings, ProjectsData, SecretWriteResult, SetupStatus } from "../types.js";
 
 function SecretField({
@@ -68,6 +70,7 @@ export function SettingsPage({ me }: { me: Me }) {
   return (
     <div className="settings-page">
       <h1>Settings</h1>
+      <PersonalTokenSection />
       {setup.data?.canEditApp && setup.data && <GitHubAppSection status={setup.data} />}
       {setup.data?.canEditApp && <IngestionLogSection />}
       {me.orgs.map((o) => (
@@ -740,6 +743,12 @@ function SecretsSection({ orgId, settings: s, canEdit }: { orgId: string; settin
   });
   const actions = s.orchestrator.githubActionsEnabled;
   const retained = s.retainedSecrets.find((r) => r.name === name);
+  // The org's Claude credentials no longer run anything: each person's own token does.
+  const unusedClaude = s.retainedSecrets.filter((r) => r.name === "CLAUDE_CODE_OAUTH_TOKEN" || r.name === "ANTHROPIC_API_KEY");
+  const remove = useMutation({
+    mutationFn: (n: string) => api.del(`/api/orgs/${orgId}/settings/secrets/${encodeURIComponent(n)}`),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["org-settings", orgId] }),
+  });
 
   return (
     <div>
@@ -757,6 +766,24 @@ function SecretsSection({ orgId, settings: s, canEdit }: { orgId: string; settin
           </>
         )}
       </p>
+      <div className="banner info">
+        The org agent token is no longer used for Claude runs. Each person&apos;s work runs on their own subscription token, set in{" "}
+        <Link to="/token">Your token</Link>.
+        {actions ? " Repository secrets written here are still read by the GitHub Actions engine." : ""}
+      </div>
+      {unusedClaude.map((r) => (
+        <div className="check-row" key={r.name}>
+          <span className="check-row-name wrap-anywhere">
+            {r.name} is stored for the org (no longer used for runs){r.updatedBy ? `, by ${r.updatedBy}` : ""}.
+          </span>
+          {canEdit && (
+            <button type="button" disabled={remove.isPending} onClick={() => remove.mutate(r.name)}>
+              Remove
+            </button>
+          )}
+        </div>
+      ))}
+      {remove.isError && <div className="banner error">{(remove.error as ApiError).message}</div>}
       {retained && (
         <p className="muted">
           {name} last stored {new Date(retained.updatedAt).toLocaleString()}

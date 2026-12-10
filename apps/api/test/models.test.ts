@@ -148,10 +148,9 @@ describe("the models Claude lists for the stored credential", () => {
   });
   const available = (q = "") => app.inject({ method: "GET", url: `/api/orgs/${id.org}/models/available${q}`, headers: member });
 
-  it("says so when no credential is stored", async () => {
+  it("offers the known models when no API key is stored: no credential is needed for that", async () => {
     const got = (await available()).json();
-    expect(got.ok).toBe(false);
-    expect(got.error).toMatch(/No Claude credential/);
+    expect(got).toMatchObject({ ok: true, source: "known" });
   });
 
   it("never sends a Claude sign-in to the API: it offers the known models instead", async () => {

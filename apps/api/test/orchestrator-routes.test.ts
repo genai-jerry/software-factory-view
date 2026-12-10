@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app.js";
 import type { AppDeps } from "../src/context.js";
+import { savePersonalToken } from "../src/personal-token.js";
 
 const MASTER_KEY = Buffer.alloc(32, 7).toString("base64");
 const PKCS8 = generateKeyPairSync("rsa", {
@@ -60,6 +61,8 @@ beforeEach(async () => {
   await deps.dbh.db.insert(memberships).values({ orgId: org.id, userId: user.id, role: "owner" });
   await deps.dbh.db.insert(sessions).values({ id: "sess-1", userId: user.id, expiresAt: new Date(Date.now() + 3600_000) });
   await deps.dbh.db.insert(estates).values({ orgId: org.id, name: "acme", installationId: 99 });
+  // Alice's own subscription token: her asks run on it.
+  await savePersonalToken(deps, user.id, "sk-ant-oat01-x");
   app = await buildApp(deps);
 });
 
@@ -231,6 +234,12 @@ describe("POST /api/threads/:id/ask", () => {
     expect(res.statusCode).toBe(200);
     expect(calls[0]!.url).toBe("http://127.0.0.1:8080/asks");
     expect(calls[0]!.body).toMatchObject({ owner: "acme", repo: "api", question: "Why is it blocked?", branch: "factory/epic-34" });
+    // The ask is Alice's: recorded under its id, so the orchestrator fetches her token.
+    const { askOwners } = await import("@console/db");
+    const owners = await deps.dbh.db.select().from(askOwners);
+    expect(owners.map((o) => o.askId)).toEqual([calls[0]!.body.id]);
+    const alice = (await deps.dbh.db.select().from(users))[0]!;
+    expect(owners[0]!.userId).toBe(alice.id);
     expect(String(calls[0]!.body.instructions)).toContain("Writing standard");
     const { threadEntries } = await import("@console/db");
     const entries = await deps.dbh.db.select().from(threadEntries);
@@ -238,6 +247,20 @@ describe("POST /api/threads/:id/ask", () => {
       ["ask_question", "alice", "Why is it blocked?"],
       ["ask_answer", "factory", "It stopped at the rework cap."],
     ]);
+  });
+
+  it("asks for the person's own token when they have none, and asks nothing", async () => {
+    const t = await seedThread();
+    const { userAgentTokens } = await import("@console/db");
+    await deps.dbh.db.delete(userAgentTokens);
+    const fetched = vi.fn();
+    vi.stubGlobal("fetch", fetched);
+    const res = await app.inject({
+      method: "POST", url: `/api/threads/${t.id}/ask`, headers: { cookie, "x-console-csrf": "1" }, payload: { question: "why?" },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ needsToken: true });
+    expect(fetched).not.toHaveBeenCalled();
   });
 
   it("shows the orchestrator's reason and saves nothing when it cannot answer", async () => {

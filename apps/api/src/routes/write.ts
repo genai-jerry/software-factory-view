@@ -13,8 +13,7 @@ import {
 import { postComment, writeLabel } from "../gh-write.js";
 import { QUESTION_INSTRUCTIONS, THREAD_INSTRUCTIONS } from "@console/insight";
 import { loadBlockedMeta } from "../attention.js";
-import { askOrchestrator } from "../orchestrator-dispatch.js";
-import { readRetainedAgentSecrets } from "../orchestrator-secrets.js";
+import { askAs, personalTokenFor, refuseNoToken } from "../personal-token.js";
 import { loadEpic } from "./read.js";
 import { askModels } from "../model-settings.js";
 
@@ -128,6 +127,8 @@ export function registerWriteRoutes(app: FastifyInstance, deps: AppDeps): void {
       await db.select().from(threads).where(and(eq(threads.id, req.params.id), inArray(threads.orgId, ctx.orgIds))).limit(1)
     )[0];
     if (!thread) return reply.code(404).send({ error: "thread not found" });
+    const token = await personalTokenFor(deps, ctx.userId, { markUsed: true });
+    if (!token) return refuseNoToken(reply);
     const epic = (await db.select().from(issues).where(eq(issues.id, thread.epicIssueId)).limit(1))[0];
     if (!epic) return reply.code(404).send({ error: "epic gone" });
 
@@ -160,16 +161,13 @@ export function registerWriteRoutes(app: FastifyInstance, deps: AppDeps): void {
       .join("\n\n---\n\n")
       .slice(-24_000);
 
-    const secrets = await readRetainedAgentSecrets(deps, thread.orgId);
-    const got = await askOrchestrator(deps.cfg, {
+    const got = await askAs(deps, { userId: ctx.userId, orgId: thread.orgId, token }, {
       owner,
       repo: name,
       question,
       context,
       instructions: THREAD_INSTRUCTIONS,
       branch: `factory/epic-${epic.number}`,
-      anthropicApiKey: secrets.anthropicApiKey,
-      claudeCodeOauthToken: secrets.claudeCodeOauthToken,
       mcpServers: await mcpPayloadFor(deps, thread.orgId, repo.projectId),
       models: await askModels(deps, thread.orgId, repo.projectId, "ask"),
     });
@@ -260,6 +258,8 @@ export function registerWriteRoutes(app: FastifyInstance, deps: AppDeps): void {
       await db.select().from(issues).where(and(eq(issues.id, req.params.id), inArray(issues.orgId, ctx.orgIds))).limit(1)
     )[0];
     if (!issue) return reply.code(404).send({ error: "issue not found" });
+    const token = await personalTokenFor(deps, ctx.userId, { markUsed: true });
+    if (!token) return refuseNoToken(reply);
     const repo = (await db.select().from(repos).where(eq(repos.id, issue.repoId)).limit(1))[0]!;
     const [owner, name] = repo.fullName.split("/") as [string, string];
     const epic =
@@ -284,16 +284,13 @@ export function registerWriteRoutes(app: FastifyInstance, deps: AppDeps): void {
       .join("\n\n---\n\n")
       .slice(-24_000);
 
-    const secrets = await readRetainedAgentSecrets(deps, issue.orgId);
-    const got = await askOrchestrator(deps.cfg, {
+    const got = await askAs(deps, { userId: ctx.userId, orgId: issue.orgId, token }, {
       owner,
       repo: name,
       question,
       context,
       instructions: QUESTION_INSTRUCTIONS,
       ...(epic ? { branch: `factory/epic-${epic.number}` } : {}),
-      anthropicApiKey: secrets.anthropicApiKey,
-      claudeCodeOauthToken: secrets.claudeCodeOauthToken,
       mcpServers: await mcpPayloadFor(deps, issue.orgId, repo.projectId),
       models: await askModels(deps, issue.orgId, repo.projectId, "ask"),
     });

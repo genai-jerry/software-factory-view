@@ -9,7 +9,7 @@ import {
   normalizeConsoleOrchestrator,
 } from "@console/core";
 import { INSIGHT_PROVIDERS, isInsightProvider, listModels } from "@console/insight";
-import { auditLog, estates, memberships, onboardingRuns, orgs, repos } from "@console/db";
+import { auditLog, estates, memberships, onboardingRuns, orchestratorSecrets, orgs, repos } from "@console/db";
 import { and, eq, inArray } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { requireAuth, type AppDeps, type RequestCtx } from "../context.js";
@@ -33,7 +33,6 @@ export function registerSettingsRoutes(app: FastifyInstance, deps: AppDeps): voi
     if (!found) return;
     const engine = normalizeConsoleOrchestrator(found.org.orchestrator);
     const retainedSecrets = await listRetainedSecretMeta(deps, found.org.id);
-    const hasRetainedAnthropic = retainedSecrets.some((r) => r.name === "ANTHROPIC_API_KEY");
     return {
       id: found.org.id,
       name: found.org.name,
@@ -47,7 +46,7 @@ export function registerSettingsRoutes(app: FastifyInstance, deps: AppDeps): voi
         model: found.org.insightModel,
         hasKey: Boolean(found.org.encryptedInsightApiKey),
         defaultModel: deps.cfg.INSIGHT_DEEP_MODEL,
-        globalKeyConfigured: Boolean(deps.cfg.ANTHROPIC_API_KEY) || hasRetainedAnthropic,
+        globalKeyConfigured: Boolean(deps.cfg.ANTHROPIC_API_KEY),
         providers: INSIGHT_PROVIDERS,
       },
       branches: {
@@ -270,6 +269,27 @@ export function registerSettingsRoutes(app: FastifyInstance, deps: AppDeps): voi
       }
     },
   );
+
+  /**
+   * Remove an org agent token from the Console. Claude runs no longer use the
+   * org's token (each person's own token is used), so an admin may drop it.
+   * GitHub Actions secrets already written to repos are left alone.
+   */
+  app.delete<{ Params: { id: string; name: string } }>("/api/orgs/:id/settings/secrets/:name", async (req, reply) => {
+    const ctx = await requireAuth(deps, req, reply);
+    if (!ctx) return;
+    const found = await loadOrg(deps, ctx, req.params.id, reply, { admin: true });
+    if (!found) return;
+    const name = req.params.name;
+    if (!isAgentSecretName(name)) return reply.code(400).send({ error: `secret must be one of ${AGENT_SECRET_NAMES.join(", ")}` });
+    const gone = await db
+      .delete(orchestratorSecrets)
+      .where(and(eq(orchestratorSecrets.orgId, found.org.id), eq(orchestratorSecrets.name, name)))
+      .returning({ id: orchestratorSecrets.id });
+    if (gone.length === 0) return reply.code(404).send({ error: "nothing stored under that name" });
+    await db.insert(auditLog).values({ orgId: found.org.id, actorUserId: ctx.userId, action: "settings.secret.remove", target: found.org.name, payload: { name } });
+    return { ok: true, name };
+  });
 
   /**
    * Write an agent token. Always retained in the Console (when a master key

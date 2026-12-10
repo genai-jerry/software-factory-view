@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api.js";
 import { EpicQuestions } from "../components/EpicQuestions.js";
+import { TokenWaitBanner } from "../components/PersonalToken.js";
 import { RepoChip } from "../components/RepoChip.js";
 import { EXPEDITE_BADGE, EXPEDITE_TITLE, namesOf, peopleLabel, plainTitle } from "../lib/labels.js";
 import { STAGES, STAGE_LABEL, stageOf, type Stage } from "../lib/work.js";
@@ -71,6 +72,7 @@ export function WorkItemPage({ me: _me }: { me: Me }) {
           <Link to={`/epics/${data.epic.id}`}>Engineers' view</Link>
         </p>
       </header>
+      <TokenWaitBanner workId={data.epic.id} />
       <StageRail current={stage} viewing={viewing} state={data.epic.state} />
       {past && viewing && (
         <p className="wi-past" role="status">
@@ -310,6 +312,7 @@ export function CaseItemPage({ data }: { data: EpicWorkspace }) {
         {" › "}
         {title}
       </p>
+      <TokenWaitBanner workId={data.epic.id} />
       <header className="wi-head">
         <h1>
           {row.caseId && <span className="tc-id">{row.caseId}</span>} {title}
