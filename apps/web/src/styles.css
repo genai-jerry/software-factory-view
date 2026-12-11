@@ -315,6 +315,7 @@ input[type="checkbox"], input[type="radio"] { width: auto; min-height: 0; paddin
 /* The header's Claude usage badge. The limit state uses the warn pair rather
    than bare amber, which is below the contrast floor on the light theme. */
 .badge.usage { font-variant-numeric: tabular-nums; }
+.badge.usage.high { border-color: var(--amber); color: var(--warn-fg); }
 .badge.usage.limit { background: var(--warn-bg); border-color: var(--amber); color: var(--warn-fg); }
 /* The expedite marker and the automatic-next cues it produces. Its own colour
    (the halt orange, which nothing else on a row uses) because it is neither a

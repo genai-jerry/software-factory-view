@@ -528,8 +528,10 @@ export async function askOrchestrator(cfg: ConsoleConfig, body: AskBody, opts: {
  */
 export async function fetchOrchestratorUsage(
   cfg: ConsoleConfig,
+  login?: string,
 ): Promise<{ ok: true; usage: Record<string, unknown> | null } | OrchestratorProxyError> {
-  const got = await orchestratorGet(cfg, "/usage");
+  // With a login the answer adds `session`: that person's own five-hour window.
+  const got = await orchestratorGet(cfg, login ? `/usage?${new URLSearchParams({ login })}` : "/usage");
   if ("error" in got) return got.status === 404 ? { ok: true, usage: null } : got;
   const body = got.body;
   return { ok: true, usage: body && typeof body === "object" ? (body as Record<string, unknown>) : null };

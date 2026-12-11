@@ -44,12 +44,13 @@ export function registerOrchestratorRoutes(app: FastifyInstance, deps: AppDeps):
     return { runs: got.runs };
   });
 
-  // The header badge: Claude use over the last five hours, and any usage
-  // limit in force. `usage: null` when the orchestrator cannot say.
+  // The header badge: the signed-in person's own five-hour session, Claude use
+  // over the last five hours, and any usage limit in force. `usage: null` when
+  // the orchestrator cannot say.
   app.get("/api/orchestrator/usage", async (req, reply) => {
     const ctx = await requireAuth(deps, req, reply);
     if (!ctx) return;
-    const got = await fetchOrchestratorUsage(deps.cfg);
+    const got = await fetchOrchestratorUsage(deps.cfg, ctx.login);
     if ("error" in got) return { usage: null };
     return { usage: got.usage };
   });
