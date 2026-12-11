@@ -164,7 +164,7 @@ describe("GET /api/orchestrator/usage", () => {
     const res = await app.inject({ method: "GET", url: "/api/orchestrator/usage", headers: { cookie } });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ usage: { runs: 3, total_tokens: 1200, limit: { reached: false } } });
-    expect(seen).toEqual(["http://127.0.0.1:8080/usage"]);
+    expect(seen).toEqual(["http://127.0.0.1:8080/usage?login=alice"]); // the signed-in person's own session
   });
 
   it("shows nothing, not an error, when the orchestrator cannot say", async () => {

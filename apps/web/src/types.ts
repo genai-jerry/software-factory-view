@@ -689,6 +689,19 @@ export interface FactoryUsage {
   limit: { reached: boolean; resets_at: string | null; waiting_issues: string[]; message: string | null };
   /** Rate-limit detail a run reported, if any (e.g. five_hour.used_percentage). */
   rate_limit: Record<string, unknown> | null;
+  /** The signed-in person's own five-hour session, from their newest run; absent from older orchestrators. */
+  session?: SessionWindow | null;
+}
+
+/** One person's five-hour subscription window, as their last run reported it. */
+export interface SessionWindow {
+  /** 0-100, or null when the run reported only the reset time. */
+  used_percent: number | null;
+  resets_at: string | null;
+  /** The window is used up: runs on this token wait for the reset. */
+  limited: boolean;
+  /** When the reading was taken (the run's end). */
+  reported_at: string;
 }
 
 /* Shape — a chat that turns an idea into work (GET/POST /api/shape…). */
