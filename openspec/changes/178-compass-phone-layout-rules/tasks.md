@@ -173,6 +173,7 @@ phone*, *Runs popover on a phone*, *Removing an attached image* and
 ## Task 10 — CI runs the phone checks
 
 **Repo:** software-factory-view. **Depends on:** Task 9.
+**Status:** done (#189).
 
 The pull-request check job (in `.github/workflows/deploy.yml`) runs the
 phone checks from Task 9 on every pull request, and the build fails when a
