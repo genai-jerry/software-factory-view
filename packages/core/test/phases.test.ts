@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blockerNumbersFromBody, blockerRefsFromBody, parentRefFromBody } from "../src/derive.js";
+import { blockerNumbersFromBody, blockerRefsFromBody, filedFromRefFromBody, parentRefFromBody } from "../src/derive.js";
 import { FACTORY_LABELS } from "../src/factory.js";
 import { NEXT_MOVER, phaseOfState, STATE_SENTENCE, stateSentence } from "../src/phases.js";
 
@@ -71,6 +71,16 @@ describe("blockerRefsFromBody", () => {
     expect(blockerRefsFromBody("blocked by acme/api#12\nafter acme/api#12")).toEqual([
       { repo: "acme/api", number: 12 },
     ]);
+  });
+});
+
+describe("filedFromRefFromBody", () => {
+  it("reads the Filed from line, same repo or qualified, and ignores prose", () => {
+    expect(filedFromRefFromBody("Two tests fail.\n\nFiled from o/r#1491\n")).toEqual({ repo: "o/r", number: 1491 });
+    expect(filedFromRefFromBody("Filed from #12")).toEqual({ repo: null, number: 12 });
+    expect(filedFromRefFromBody("This was filed from #12 last week")).toBeNull();
+    expect(filedFromRefFromBody("Part of #12")).toBeNull();
+    expect(parentRefFromBody("Filed from #12")).toBeNull();
   });
 });
 
