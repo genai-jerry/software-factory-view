@@ -152,6 +152,18 @@ export function parentRefFromBody(body: string | null): IssueRef | null {
   return m ? parseRef(m) : null;
 }
 
+/**
+ * Where an issue the factory filed came from: its body's `Filed from #7` /
+ * `Filed from owner/repo#7` line (FACTORY.md "Events the factory itself
+ * raises"). Only says whose work it is; unlike `Part of` it does not make the
+ * issue a sub-issue of anything. Line-anchored, so prose does not count.
+ */
+export function filedFromRefFromBody(body: string | null): IssueRef | null {
+  if (!body) return null;
+  const m = body.match(new RegExp(String.raw`(?:^|\n)\s*filed from\s*:?\s*${REF_SRC}\s*(?:\n|$)`, "i"));
+  return m ? parseRef(m) : null;
+}
+
 /** Change-folder slug from a spec-PR file path, e.g. openspec/changes/16-payment-reminders/proposal.md */
 export function parseChangePath(path: string): { slug: string; epicNumber: number; artifact: ArtifactKind | null } | null {
   const m = path.match(/^openspec\/changes\/((\d+)-[a-z0-9-]+)\/(.+)$/i);

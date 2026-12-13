@@ -132,6 +132,9 @@ beforeEach(async () => {
   // An issue the App opened itself, and one a person outside Compass opened.
   await mk(coord.id, 20, "Nightly drift report", { author: "factory-app[bot]" });
   await mk(coord.id, 21, "A stranger's idea", { author: "stranger" });
+  // Fixes a role filed while running on the API task, in another repo and in the same one.
+  await mk(coord.id, 23, "Fix the flaky clock test", { author: "factory-app[bot]", body: "Found by QA.\n\nFiled from acme/api#9\n" });
+  await mk(api.id, 24, "Fix the lint rule", { author: "factory-app[bot]", body: "Found on the task (#9).\nFiled from #9" });
   // An issue Alice opened on GitHub directly.
   await mk(coord.id, 22, "Alice's own idea", { author: "Alice" });
   id.epic = epic.id;
@@ -194,6 +197,11 @@ describe("whose work it is", () => {
     expect(await owner("acme/api", 9)).toBe("bob"); // Part of acme/coord#5
     expect(await owner("acme/coord", 6)).toBe("bob"); // parent id
     expect(await owner("acme/coord", 7)).toBe("bob"); // bug(5) in the title
+  });
+
+  it("follows an issue a factory role filed back to the work it was running on", async () => {
+    expect(await owner("acme/coord", 23)).toBe("bob"); // Filed from acme/api#9 -> acme/coord#5
+    expect(await owner("acme/api", 24)).toBe("bob"); // Filed from #9
   });
 
   it("is the GitHub author when they are in Compass, and nobody for the App or a stranger", async () => {

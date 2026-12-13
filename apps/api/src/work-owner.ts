@@ -1,4 +1,4 @@
-import { InstallationClient, githubActionsEnabled, parentRefFromBody, plainTitle } from "@console/core";
+import { InstallationClient, filedFromRefFromBody, githubActionsEnabled, parentRefFromBody, plainTitle } from "@console/core";
 import { auditLog, estates, issues, memberships, orgs, repos, telegramLinks, tokenWaits, users } from "@console/db";
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { AppDeps } from "./context.js";
@@ -13,7 +13,9 @@ import { telegramApi, telegramEnabled } from "./telegram/index.js";
  * the person who opened its root item (the epic, or a standalone issue).
  * Tasks, test cases, bugs and fix tasks inherit their epic's owner: the walk
  * follows the projected parent link, else the body's `Part of owner/repo#n`,
- * else the `(<n>)` in a `task(<n>)`-style title, across repositories.
+ * else the `(<n>)` in a `task(<n>)`-style title, else the body's
+ * `Filed from owner/repo#n` (an issue a factory role filed while running on
+ * another one), across repositories.
  *
  * The owner of a root item is the Compass user who opened it through Compass
  * (the `work.add` audit row openWorkIssue writes), else its GitHub author
@@ -209,6 +211,13 @@ export async function resolveWorkOwner(
     if (!next && facts) {
       const m = TITLE_PARENT.exec(facts.title);
       if (m) next = { repo, number: Number(m[1]) };
+    }
+    if (!next && facts) {
+      const ref = filedFromRefFromBody(facts.body);
+      if (ref) {
+        const refRepo = ref.repo ? await repoByName(deps, ref.repo) : repo;
+        if (refRepo) next = { repo: refRepo, number: ref.number };
+      }
     }
     if (!next || seen.has(`${next.repo.id}#${next.number}`)) break;
     const nextFacts = await factsOf(deps, next.repo, next.number, live);
