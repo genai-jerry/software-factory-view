@@ -3,12 +3,12 @@ import { describe, expect, it } from "vitest";
 import { isScenarioName, parseSimReport, parseSimulateDetails, readSimReportZip, readZipEntry, scenarioNameFor } from "../src/sim-tests.js";
 
 /** A minimal zip writer for the tests: one entry per file, deflated or stored. */
-export function zipOf(files: Record<string, string>, deflate = true): Buffer {
+export function zipOf(files: Record<string, string | Buffer>, deflate = true): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
   for (const [name, text] of Object.entries(files)) {
-    const raw = Buffer.from(text, "utf8");
+    const raw = typeof text === "string" ? Buffer.from(text, "utf8") : text;
     const data = deflate ? deflateRawSync(raw) : raw;
     const nameBuf = Buffer.from(name, "utf8");
     const local = Buffer.alloc(30);

@@ -716,8 +716,8 @@ export interface ShapeEpicRef {
 export interface ShapeConversationSummary {
   id: string;
   title: string;
-  /** `investigate`: finding what went wrong in production. Absent or `shape`: shaping an idea. */
-  kind?: "shape" | "investigate";
+  /** `investigate`: finding what went wrong in production. `sim-run`: a simulated run's failures. Absent or `shape`: shaping an idea. */
+  kind?: "shape" | "investigate" | "sim-run";
   /** Null for a new product, which has no repository until it is opened as work. */
   repo: string | null;
   repoId: string | null;
@@ -761,7 +761,7 @@ export interface ShapeMessage {
 export interface ShapeConversation {
   conversation: {
     id: string;
-    kind?: "shape" | "investigate" | "tests";
+    kind?: "shape" | "investigate" | "tests" | "sim-run";
     title: string;
     repoId: string | null;
     repo: string | null;
@@ -784,6 +784,8 @@ export interface ShapeConversation {
     plannerItem?: { id: string; title: string } | null;
     /** A test talk about one case. */
     caseId?: string | null;
+    /** A talk about a simulated run's failures: the run, and the cause it started from. */
+    simRun?: { runRepo: string; runUrl: string; ranAt: string | null; groupCause: string | null; scenarios: number } | null;
   };
   messages: ShapeMessage[];
 }
@@ -888,6 +890,48 @@ export interface SimRun {
 
 export interface SimRunsView {
   sims: SimRun[];
+}
+
+/** A case a failing scenario covers, as Compass holds it (title, not number). */
+export interface SimCaseRef {
+  id: string | null;
+  title: string;
+  epicId: string | null;
+  epicTitle: string | null;
+  repo: string;
+}
+
+/** Failing scenarios that share a cause, as `/api/sim-runs/last-run` groups them. */
+export interface SimFailureGroup {
+  key: string;
+  /** The cause in words; the parts that vary read N, '…' or …. */
+  cause: string;
+  /** One real line of it. */
+  example: string;
+  count: number;
+  scenarios: Array<{ name: string; result: string; failures: string[]; cases: SimCaseRef[]; scenarioPath: string | null }>;
+}
+
+/** The newest simulated run that tested something (runs that were held or batched are passed over). */
+export interface SimLastRun {
+  runRepo: string;
+  run: {
+    id: number;
+    url: string;
+    startedAt: string | null;
+    finishedAt: string | null;
+    conclusion: string | null;
+    event: string | null;
+    artifactId: number;
+    api: string | null;
+    tested: Array<{ repo: string; sha: string }>;
+  } | null;
+  counts: { total: number; passed: number; failed: number; other: number } | null;
+  groups: SimFailureGroup[];
+  /** Runs after it (or recent runs, when there is none) that tested nothing. */
+  laterUntested: number;
+  inProgress: { startedAt: string; url: string } | null;
+  reason: string | null;
 }
 
 export type SimulatedCaseExecution = { kind: "simulated" } | { kind: "manual"; reason: string | null };

@@ -623,6 +623,22 @@ export const apiErrors = pgTable(
  * its author, scoped to the repository the chat may read; the spec is the
  * requirement written from it, and the issue is where it went.
  */
+/** What a `sim-run` conversation keeps about its run. */
+export interface ShapeSimRun {
+  runRepo: string;
+  runId: number;
+  runUrl: string;
+  artifactId: number;
+  ranAt: string | null;
+  /** The cause the person asked about (a failure group's key); null for the whole run. */
+  group: string | null;
+  groupCause: string | null;
+  /** The scenarios the conversation is about: the group's, or every failing one. */
+  scenarios: string[];
+  /** The run summary, the failures grouped by cause, and log lines, as the session is told them. */
+  context: string;
+}
+
 export const shapeConversations = pgTable(
   "shape_conversations",
   {
@@ -631,8 +647,8 @@ export const shapeConversations = pgTable(
     userId: uuid("user_id").notNull(),
     /** The home repository: the session's working directory, and where the issue opens. Null for a new product (scope `new`) until it is opened as work. */
     repoId: uuid("repo_id").references(() => repos.id, { onDelete: "cascade" }),
-    /** `shape`: shaping an idea. `investigate`: finding out what went wrong in production (logs + code), then planning the fix. `tests`: questions about a project's system tests (Compass → Tests), across the project or about one case. */
-    kind: text("kind").$type<"shape" | "investigate" | "tests">().notNull().default("shape"),
+    /** `shape`: shaping an idea. `investigate`: finding out what went wrong in production (logs + code), then planning the fix. `tests`: questions about a project's system tests (Compass → Tests), across the project or about one case. `sim-run`: the failures of one simulated run (Compass → Environments), their impact and the fix plan. */
+    kind: text("kind").$type<"shape" | "investigate" | "tests" | "sim-run">().notNull().default("shape"),
     /** `repo`: about one repository. `project`: spans every factory-enabled repository of the home repo's project. `new`: a new product with no repository; Claude reads no code. */
     scope: text("scope").notNull().default("repo"),
     title: text("title").notNull(),
@@ -656,6 +672,8 @@ export const shapeConversations = pgTable(
     plannerItemId: uuid("planner_item_id").references((): AnyPgColumn => plannerItems.id, { onDelete: "set null" }),
     /** A `tests` conversation about one system test case (`test(<epic>): ST-<n>`); null for one across the project. */
     caseIssueId: uuid("case_issue_id").references(() => issues.id, { onDelete: "cascade" }),
+    /** A `sim-run` conversation: the run it is about, and the context it was opened with (read on every cold answer). */
+    simRun: jsonb("sim_run").$type<ShapeSimRun>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

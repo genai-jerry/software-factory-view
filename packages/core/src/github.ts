@@ -353,6 +353,7 @@ export interface GhWorkflowRun {
   /** Who started it; on a workflow_dispatch, the person who pressed Run. */
   actor?: { login: string } | null;
   path?: string;
+  head_sha?: string;
 }
 
 export interface GhArtifact {
@@ -360,6 +361,8 @@ export interface GhArtifact {
   name: string;
   expired: boolean;
   size_in_bytes?: number;
+  created_at?: string;
+  workflow_run?: { id: number; head_sha?: string; head_branch?: string } | null;
 }
 
 export interface GhRepoSummary {
@@ -545,6 +548,22 @@ export class RepoReader {
 
   async getWorkflowRun(owner: string, repo: string, runId: number): Promise<GhWorkflowRun> {
     return (await this.req("GET", `/repos/${owner}/${repo}/actions/runs/${runId}`)) as GhWorkflowRun;
+  }
+
+  /** One workflow's latest runs, any trigger, newest first. */
+  async listWorkflowFileRuns(owner: string, repo: string, workflowFile: string, perPage = 20): Promise<GhWorkflowRun[]> {
+    const json = (await this.req("GET", `/repos/${owner}/${repo}/actions/workflows/${encodeURIComponent(workflowFile)}/runs?per_page=${perPage}`)) as {
+      workflow_runs?: GhWorkflowRun[];
+    };
+    return json.workflow_runs ?? [];
+  }
+
+  /** The repo's artifacts of one name, newest first, each with the run that made it. */
+  async listArtifactsNamed(owner: string, repo: string, name: string, perPage = 10): Promise<GhArtifact[]> {
+    const json = (await this.req("GET", `/repos/${owner}/${repo}/actions/artifacts?name=${encodeURIComponent(name)}&per_page=${perPage}`)) as {
+      artifacts?: GhArtifact[];
+    };
+    return json.artifacts ?? [];
   }
 
   async listRunArtifacts(owner: string, repo: string, runId: number): Promise<GhArtifact[]> {

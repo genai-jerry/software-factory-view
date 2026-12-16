@@ -11,7 +11,17 @@ import { isUuid, plannerGrounding } from "./planner.js";
 import { ASK_GONE, askOrchestrator, fetchAsk, isAskState, submitAsk, type AskAnswer, type AskBody, type OrchestratorProxyError } from "../orchestrator-dispatch.js";
 import { renderMarkdown } from "../render.js";
 import { requirementBody } from "../openspec-draft.js";
-import { INVESTIGATE_INSTRUCTIONS, INVESTIGATE_SPEC_INSTRUCTIONS, SHAPE_INSTRUCTIONS, SPEC_INSTRUCTIONS, TESTS_INSTRUCTIONS } from "../shape-prompts.js";
+import {
+  INVESTIGATE_INSTRUCTIONS,
+  INVESTIGATE_SPEC_INSTRUCTIONS,
+  SHAPE_INSTRUCTIONS,
+  SIM_RUN_INSTRUCTIONS,
+  SIM_RUN_SPEC_INSTRUCTIONS,
+  SPEC_INSTRUCTIONS,
+  TESTS_INSTRUCTIONS,
+} from "../shape-prompts.js";
+import { excerptsFor, runForConversation, simRunContext } from "../sim-last-run.js";
+import { refuse as refuseGitHub, simRepos } from "./sim-runs.js";
 import { caseTitle, epicNumberOfTitle, loadProjectTests, type ProjectTests } from "./project-tests.js";
 import { openWorkIssue } from "./activity.js";
 import { artifactSources, claudeTokenFor } from "./qa.js";
@@ -183,11 +193,21 @@ export interface RepoProposal {
 export const SHAPE_INSTRUCTIONS_VERSION = createHash("sha256").update(SHAPE_INSTRUCTIONS).digest("hex").slice(0, 10);
 export const INVESTIGATE_INSTRUCTIONS_VERSION = createHash("sha256").update(INVESTIGATE_INSTRUCTIONS).digest("hex").slice(0, 10);
 export const TESTS_INSTRUCTIONS_VERSION = createHash("sha256").update(TESTS_INSTRUCTIONS).digest("hex").slice(0, 10);
+export const SIM_RUN_INSTRUCTIONS_VERSION = createHash("sha256").update(SIM_RUN_INSTRUCTIONS).digest("hex").slice(0, 10);
 
-type Kind = "shape" | "investigate" | "tests";
+type Kind = "shape" | "investigate" | "tests" | "sim-run";
 const versionOf = (kind: Kind) =>
-  kind === "investigate" ? INVESTIGATE_INSTRUCTIONS_VERSION : kind === "tests" ? TESTS_INSTRUCTIONS_VERSION : SHAPE_INSTRUCTIONS_VERSION;
-const kindOf = (raw: unknown): Kind => (raw === "investigate" ? "investigate" : raw === "tests" ? "tests" : "shape");
+  kind === "investigate"
+    ? INVESTIGATE_INSTRUCTIONS_VERSION
+    : kind === "tests"
+      ? TESTS_INSTRUCTIONS_VERSION
+      : kind === "sim-run"
+        ? SIM_RUN_INSTRUCTIONS_VERSION
+        : SHAPE_INSTRUCTIONS_VERSION;
+const kindOf = (raw: unknown): Kind => (raw === "investigate" || raw === "tests" || raw === "sim-run" ? raw : "shape");
+
+/** Where a conversation of each kind lives in Compass. */
+const pageOf = (kind: Kind) => (kind === "investigate" ? "investigate" : kind === "sim-run" ? "sim-run" : "shape");
 
 export function storedSession(session: string, kind: Kind = "shape"): string {
   return `${versionOf(kind)}:${session}`;
@@ -541,6 +561,69 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     };
   });
 
+  /**
+   * A talk about the last simulated run that tested something: its failures
+   * by cause, the cases they cover and the logs, fixed into the conversation
+   * when it opens so every answer reads the same run. At home in the repo
+   * whose simulate block names the run repo (the one most of the failing
+   * cases live in); the work opens wherever the person picks in its project.
+   */
+  async function startSimRunTalk(ctx: RequestCtx, body: { runRepo?: string; artifactId?: number; group?: string }, reply: FastifyReply) {
+    const gh = userClient(deps, ctx);
+    let run: Awaited<ReturnType<typeof runForConversation>>;
+    let sims: Awaited<ReturnType<typeof simRepos>>;
+    try {
+      sims = (await simRepos(deps, ctx, gh, null)).filter((s) => s.runRepo === body.runRepo);
+      if (sims.length === 0) return reply.code(404).send({ error: "no repository of yours runs its simulated tests there" });
+      run = await runForConversation(deps, ctx, gh, sims);
+    } catch (err) {
+      return refuseGitHub(reply, err, "read the simulated run", body.runRepo ?? "GitHub");
+    }
+    if (!run || !run.view.run) return reply.code(404).send({ error: "No simulated run has tested anything lately. Press Run now first." });
+    if (body.artifactId !== undefined && body.artifactId !== run.view.run.artifactId) {
+      return reply.code(409).send({ error: "A newer run has reported since this page loaded. Reload to see it, then ask again." });
+    }
+    const group = body.group ? (run.view.groups.find((g) => g.key === body.group) ?? null) : null;
+    if (body.group && !group) return reply.code(404).send({ error: "That cause is not in the last run." });
+    // Home: the sim repo most failing cases name, in a project, set up for the factory.
+    const tally = new Map<string, number>();
+    for (const g of group ? [group] : run.view.groups) for (const sc of g.scenarios) for (const c of sc.cases) tally.set(c.repo.toLowerCase(), (tally.get(c.repo.toLowerCase()) ?? 0) + 1);
+    const homes = sims.filter((s) => s.projectId);
+    homes.sort((a, b) => (tally.get(b.fullName.toLowerCase()) ?? 0) - (tally.get(a.fullName.toLowerCase()) ?? 0));
+    const home = homes[0];
+    if (!home) return reply.code(400).send({ error: "the repositories that use this simulated environment are in no project" });
+    const repo = (await db.select().from(repos).where(and(eq(repos.id, home.repoId), inArray(repos.orgId, ctx.orgIds))).limit(1))[0];
+    if (!repo) return reply.code(404).send({ error: "repository not found" });
+    const context = simRunContext(run.view, excerptsFor(run.entry, group?.key ?? null), group?.key ?? null);
+    const when = run.view.run.startedAt ? new Date(run.view.run.startedAt).toISOString().slice(0, 10) : "";
+    const title = group ? `Sim failures: ${group.cause}`.slice(0, 120) : `Simulated run${when ? ` of ${when}` : ""}: ${run.view.counts!.failed} failed`;
+    const row = (
+      await db
+        .insert(shapeConversations)
+        .values({
+          orgId: repo.orgId,
+          userId: ctx.userId,
+          repoId: repo.id,
+          scope: "project",
+          kind: "sim-run",
+          title,
+          simRun: {
+            runRepo: run.view.runRepo,
+            runId: run.view.run.id,
+            runUrl: run.view.run.url,
+            artifactId: run.view.run.artifactId,
+            ranAt: run.view.run.startedAt,
+            group: group?.key ?? null,
+            groupCause: group?.cause ?? null,
+            scenarios: (group ? [group] : run.view.groups).flatMap((g) => g.scenarios.map((sc) => sc.name)),
+            context,
+          },
+        })
+        .returning()
+    )[0]!;
+    return { id: row.id };
+  }
+
   /** Who holds an item's link, for the refusal that names them (spec "Starting a second conversation"). */
   async function linkHolder(conversationId: string | null, userId: string | null) {
     const conv = conversationId
@@ -564,6 +647,10 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
       replace?: boolean;
       /** A `tests` talk about one case. */
       caseId?: string;
+      /** A `sim-run` talk: the run repo, the run the person saw (its report artifact), and the cause they asked about. */
+      runRepo?: string;
+      artifactId?: number;
+      group?: string;
     };
   }>("/api/shape", async (req, reply) => {
     const ctx = await requireAuth(deps, req, reply);
@@ -587,6 +674,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     }
     // An item's kind wins over the body's: a bug is investigated, an idea or a query is shaped.
     const kind: Kind = item ? (item.kind === "bug" ? "investigate" : "shape") : kindOf(req.body?.kind);
+    if (kind === "sim-run") return startSimRunTalk(ctx, req.body ?? {}, reply);
     if (kind === "tests") {
       // About a project's tests, or one case of them: the project's repositories are checked out together.
       let projectId = req.body?.projectId ?? "";
@@ -748,6 +836,15 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         epic: epicDto(epic),
         plannerItem: await plannerItemRef(ctx, conv.plannerItemId),
         caseId: conv.caseIssueId,
+        simRun: conv.simRun
+          ? {
+              runRepo: conv.simRun.runRepo,
+              runUrl: conv.simRun.runUrl,
+              ranAt: conv.simRun.ranAt,
+              groupCause: conv.simRun.groupCause,
+              scenarios: conv.simRun.scenarios.length,
+            }
+          : null,
       },
       messages: messages.map(messageDto),
     };
@@ -854,6 +951,11 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     return { header, inventory, branch: one && epicNumber !== null ? `factory/epic-${epicNumber}` : staging, epic: one ? epic : null };
   }
 
+  async function stagingOf(repoId: string | null): Promise<string> {
+    if (!repoId) return "staging";
+    return (await db.select({ b: repos.stagingBranch }).from(repos).where(eq(repos.id, repoId)).limit(1))[0]?.b ?? "staging";
+  }
+
   type Attachment = typeof shapeAttachments.$inferSelect;
 
   /**
@@ -876,8 +978,11 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
       const epic = await epicRef(conv.epicIssueId);
       const where = await whereItRuns(conv);
       const investigating = conv.kind === "investigate";
+      const simRun = conv.kind === "sim-run" ? conv.simRun : null;
       const testing = conv.kind === "tests" ? await testsContext(conv, asker) : null;
-      const header = testing
+      const header = simRun
+        ? `${where} This is a conversation about the failures of a simulated test run in ${simRun.runRepo}${simRun.groupCause ? `, starting from one cause: "${simRun.groupCause}"` : ""}. Your checkouts are each repository's staging branch where it exists.`
+        : testing
         ? `${where} ${testing.header}`
         : investigating
         ? `${where} This is an investigation: the person noticed a problem in production. Your checkout is the latest default branch; the production logs, when a log tool is connected, are in your tools.`
@@ -886,7 +991,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         : epic
         ? `${where} This is a Shape conversation about epic #${epic.number}, "${epic.title}" (${epic.state ?? "no state"}): the person is discussing work the factory has in progress. Your checkout is the epic's branch where it exists.`
         : `${where} This is a Shape conversation: the person is shaping an idea for this product. Your checkout is the latest default branch.`;
-      const branch = testing ? testing.branch : branchOf(epic);
+      const branch = testing ? testing.branch : simRun ? await stagingOf(conv.repoId) : branchOf(epic);
       // A session less than a day old is resumed: the model keeps what it
       // already read and the transcript is not sent again. Older than that,
       // or never opened, the message starts cold with the full grounding.
@@ -899,17 +1004,21 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         // A resumed session skips the transcript it already holds, but the
         // planner item is read on every answer so new comments reach Claude (D6).
         // A test talk sends the case list every time: a case may have passed since.
-        context: testing
+        context: simRun
+          ? session
+            ? header
+            : await grounding(conv, null, earlier, `${header}\n\n${simRun.context}`)
+          : testing
           ? session
             ? `${header}\n\n${testing.inventory}`
             : await grounding(conv, testing.epic, earlier, `${header}\n\n${testing.inventory}`)
           : session
             ? await resumedContext(conv, header)
             : await grounding(conv, epic, earlier, header),
-        instructions: investigating ? INVESTIGATE_INSTRUCTIONS : testing ? TESTS_INSTRUCTIONS : SHAPE_INSTRUCTIONS,
+        instructions: investigating ? INVESTIGATE_INSTRUCTIONS : simRun ? SIM_RUN_INSTRUCTIONS : testing ? TESTS_INSTRUCTIONS : SHAPE_INSTRUCTIONS,
         claudeCodeOauthToken: claudeToken,
-        // Reading a product's repos and logs takes more steps than shaping an idea.
-        mode: investigating ? "investigate" : "shape",
+        // Reading a product's repos and logs takes more steps than shaping an idea; so does a run's failures.
+        mode: investigating || simRun ? "investigate" : "shape",
         images: attachments.map((a) => ({ name: a.name, mime: a.mime, dataB64: a.bytesB64 })),
         ...(branch ? { branch } : {}),
         repos: await siblings(conv.repoId, conv.projectId, branch),
@@ -1092,7 +1201,10 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
       const epic = await epicRef(conv.epicIssueId);
       const branch = branchOf(epic);
       const where = await whereItRuns(conv);
-      const header = !owner
+      const simRun = conv.kind === "sim-run" ? conv.simRun : null;
+      const header = simRun
+        ? `${where} The conversation is about the failures of a simulated test run in ${simRun.runRepo}; the requirement is the fix plan the conversation agreed on.\n\n${simRun.context}`
+        : !owner
         ? `${where} Write the requirement for building it from scratch. In Affected repositories, say that a new repository is needed and what it holds.`
         : epic
         ? `${where} The conversation is about epic #${epic.number}, "${epic.title}"; the requirement is for a change to it.`
@@ -1104,9 +1216,9 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         question: "Write the requirement from this conversation.",
         mcpServers: await mcpPayloadFor(deps, conv.orgId, conv.projectId),
         models: await askModels(deps, conv.orgId, conv.projectId, conv.kind === "investigate" ? "investigate" : "shape"),
-        context: `${await grounding(conv, epic, messages, header)}${recentMocks ? `\n\nMocks the conversation produced:\n\n${recentMocks}` : ""}${recentDiagrams ? `\n\nDiagrams the conversation produced:\n\n${recentDiagrams}` : ""}`,
-        instructions: conv.kind === "investigate" ? INVESTIGATE_SPEC_INSTRUCTIONS : SPEC_INSTRUCTIONS,
-        mode: conv.kind === "investigate" ? "investigate" : "shape",
+        context: `${await grounding(conv, simRun ? null : epic, messages, header)}${recentMocks ? `\n\nMocks the conversation produced:\n\n${recentMocks}` : ""}${recentDiagrams ? `\n\nDiagrams the conversation produced:\n\n${recentDiagrams}` : ""}`,
+        instructions: conv.kind === "investigate" ? INVESTIGATE_SPEC_INSTRUCTIONS : simRun ? SIM_RUN_SPEC_INSTRUCTIONS : SPEC_INSTRUCTIONS,
+        mode: conv.kind === "investigate" || simRun ? "investigate" : "shape",
         ...(branch ? { branch } : {}),
         repos: await siblings(conv.repoId, conv.projectId, branch),
         // The same workspace, so the checkout is reused; a fresh session,
@@ -1261,7 +1373,9 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         )[0] ?? null)
       : null;
     if (planned) parts.push(`Planner item: [${mdLinkText(planned.title)}](${origin}/planner/${planned.id})`);
-    parts.push(`<!-- ${conv.kind === "investigate" ? "investigated" : "shaped"} in Compass: ${origin}/${conv.kind === "investigate" ? "investigate" : "shape"}/${conv.id} -->`);
+    if (conv.kind === "sim-run" && conv.simRun) parts.push(simRunAcceptance(conv.simRun));
+    const verb = conv.kind === "investigate" ? "investigated" : conv.kind === "sim-run" ? "analysed" : "shaped";
+    parts.push(`<!-- ${verb} in Compass: ${origin}/${pageOf(conv.kind)}/${conv.id} -->`);
     if (!conv.repoId || !conv.repoFullName) return reply.code(400).send({ error: "pick the repository the work opens in" });
     const homeId = conv.repoId;
     const repo = { id: homeId, orgId: conv.orgId, fullName: conv.repoFullName };
@@ -1447,4 +1561,19 @@ export function testsWorkBody(
 /** A title as markdown link text: brackets and backslashes escaped, one line. */
 export function mdLinkText(s: string): string {
   return s.replace(/\s+/g, " ").trim().replace(/[\\[\]]/g, (c) => `\\${c}`);
+}
+
+/**
+ * What every fix opened from a simulated run's conversation says at the end:
+ * the run is the acceptance check, and which scenarios it was about.
+ */
+export function simRunAcceptance(run: { runRepo: string; runUrl: string; scenarios: string[]; groupCause: string | null }): string {
+  const names = run.scenarios.slice(0, 80);
+  return [
+    "## Acceptance",
+    "",
+    `The simulated run is the acceptance check: a full run of the scenarios in ${run.runRepo} (Run now on Compass → Environments) must pass the scenarios the requirement above names.`,
+    `This came out of a discussion of [a failing simulated run](${run.runUrl})${run.groupCause ? `, starting from the cause "${run.groupCause}"` : ""}. The scenarios that failed there${run.groupCause ? " with that cause" : ""}: ${names.map((n) => `\`${n}\``).join(", ")}${run.scenarios.length > names.length ? ` and ${run.scenarios.length - names.length} more` : ""}.`,
+    "Environment fixes that are not code (a key or a setting on the simulated stack) are for a person, as the requirement's open questions say; they are not part of this work.",
+  ].join("\n");
 }

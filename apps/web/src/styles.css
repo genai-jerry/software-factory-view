@@ -1739,6 +1739,24 @@ a.button.primary { background: var(--accent); border-color: var(--accent); color
 .sim-latest .sim-state-failure a, .sim-latest .sim-state-error a { color: var(--red); }
 .sim-actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 .sim-error { margin: 0; overflow-wrap: anywhere; }
+/* The last run that tested something, and its failures by cause. */
+.sim-last { display: flex; flex-direction: column; gap: 0.3rem; border-top: 1px solid var(--border); padding-top: 0.4rem; min-width: 0; }
+.sim-last p { margin: 0; }
+.sim-last-head { font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+.sim-pass { color: var(--green); }
+.sim-fail { color: var(--red); font-weight: 600; }
+.sim-after { color: var(--warn-fg); }
+.sim-causes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.25rem; }
+.sim-cause { border: 1px solid var(--border); border-radius: 6px; padding: 0.3rem 0.45rem; min-width: 0; }
+.sim-cause-row { display: flex; align-items: flex-start; gap: 0.5rem; }
+.sim-cause-toggle { flex: 1; min-width: 0; display: flex; gap: 0.45rem; align-items: baseline; background: none; border: 0; padding: 0; color: var(--text); font: inherit; font-size: 0.8rem; text-align: left; cursor: pointer; }
+.sim-cause-count { flex: none; min-width: 1.6rem; text-align: center; font-weight: 600; color: var(--red); font-variant-numeric: tabular-nums; }
+.sim-cause-text { overflow-wrap: anywhere; }
+.sim-ask { flex: none; font-size: 0.76rem; }
+.sim-scenarios { list-style: none; margin: 0.35rem 0 0; padding: 0 0 0 2rem; display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.78rem; }
+.sim-scenarios code { font-size: 0.76rem; }
+.sim-case { overflow-wrap: anywhere; }
+.sim-failure-lines { margin: 0.15rem 0 0; padding-left: 1rem; color: var(--text-dim); font-size: 0.74rem; overflow-wrap: anywhere; }
 .env-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 0.4rem; vertical-align: 1px; background: var(--text-dim); }
 .env-running { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .env-running .env-dot, .env-dot.running { background: var(--accent); }

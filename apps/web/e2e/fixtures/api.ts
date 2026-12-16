@@ -53,6 +53,7 @@ export const IDS = {
   run: "run-1",
   shape: "shape-1",
   investigate: "inv-1",
+  simRun: "simrun-1",
   thread: "thread-1",
   plannerItem: "pi-1",
   testCase: "case-1",
@@ -578,7 +579,11 @@ const investigateSummaries: ShapeConversationSummary[] = [
   },
 ];
 
-function conversation(id: string, kind: "shape" | "investigate", title: string): ShapeConversation {
+const simRunSummaries: ShapeConversationSummary[] = [
+  { ...investigateSummaries[0]!, id: IDS.simRun, title: "Sim failures: the voice key is missing", kind: "sim-run", scope: "project" },
+];
+
+function conversation(id: string, kind: "shape" | "investigate" | "sim-run", title: string): ShapeConversation {
   return {
     conversation: {
       id,
@@ -974,6 +979,8 @@ export const answers: Record<string, unknown> = {
   "/api/shape?kind=investigate": { conversations: investigateSummaries },
   [`/api/shape/${IDS.shape}`]: conversation(IDS.shape, "shape", "Reminders in the customer's own time zone"),
   [`/api/shape/${IDS.investigate}`]: conversation(IDS.investigate, "investigate", "Reminders went out twice on Tuesday"),
+  "/api/shape?kind=sim-run": { conversations: simRunSummaries },
+  [`/api/shape/${IDS.simRun}`]: conversation(IDS.simRun, "sim-run", "Sim failures: the voice key is missing"),
 };
 
 /** The recorded answer for a request URL, or undefined when there is none. */

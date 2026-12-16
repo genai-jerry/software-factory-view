@@ -36,7 +36,7 @@ interface Pending {
   dataUrl: string;
 }
 
-type Kind = "shape" | "investigate";
+type Kind = "shape" | "investigate" | "sim-run";
 
 /** The words of each kind of conversation: an idea being shaped, or a production problem being investigated. */
 const COPY = {
@@ -70,7 +70,28 @@ const COPY = {
     showSpec: "Show the fix plan",
     specWord: "fix plan",
   },
+  "sim-run": {
+    base: "/sim-run",
+    crumb: "Simulated runs",
+    heading: "Simulated run failures",
+    sideIntro: "Conversations about what failed in a simulated run: the impact, the cause in the code, and the fix plan.",
+    listLabel: "Your run analyses",
+    newButton: "",
+    empty: "Nothing analysed yet. On Environments, press Analyse with the Factory under the last simulated run.",
+    introPhone: "Open Environments and press Analyse with the Factory under a simulated run, or Ask about this beside one cause. The factory reads the failures, the logs and the code, and plans the fixes with you.",
+    intro: "Open Environments and press Analyse with the Factory under a simulated run, or Ask about this beside one cause. The factory reads the failures, the logs and the code, and plans the fixes with you. When the plan is agreed, you turn the code fixes into work.",
+    placeholder: "Ask what a failure means for users, where it comes from, or how to fix it.",
+    writeSpec: "Write the fix plan",
+    showSpec: "Show the fix plan",
+    specWord: "fix plan",
+  },
 } as const;
+
+const SIM_RUN_SUGGESTIONS = [
+  "Which of these are environment problems, product bugs or broken tests?",
+  "What do these failures mean for real users?",
+  "Plan the fixes, in order",
+];
 
 const INVESTIGATE_SUGGESTIONS = [
   "What errors repeated most in the last 24 hours?",
@@ -237,7 +258,7 @@ function ConversationList({ kind, onPick }: { kind: Kind; onPick?: () => void })
   const copy = COPY[kind];
   const list = useQuery({
     queryKey: ["shape", "list", kind],
-    queryFn: () => api.get<{ conversations: ShapeConversationSummary[] }>(kind === "investigate" ? "/api/shape?kind=investigate" : "/api/shape"),
+    queryFn: () => api.get<{ conversations: ShapeConversationSummary[] }>(kind === "shape" ? "/api/shape" : `/api/shape?kind=${kind}`),
   });
   const targets = useQuery({ queryKey: ["work-targets"], queryFn: () => api.get<{ targets: Target[] }>("/api/work/targets") });
   const focus = useFocus();
@@ -248,6 +269,8 @@ function ConversationList({ kind, onPick }: { kind: Kind; onPick?: () => void })
   const [epicId, setEpicId] = useState("");
   // An investigation is about something that is running: no "something new".
   const options = targetOptions(enabled).filter((o) => kind === "shape" || o.value !== NEW_PRODUCT);
+  // A run's conversation starts from its card on Environments, not from here.
+  const canStartHere = kind !== "sim-run";
   // The focus filter picks the default: its repo, else "All of" its project when that is on offer, else the first choice.
   const chosen =
     repoId ||
@@ -296,7 +319,11 @@ function ConversationList({ kind, onPick }: { kind: Kind; onPick?: () => void })
           </label>
         </div>
         )}
-        {start === "fresh" ? (
+        {!canStartHere ? (
+          <p className="muted shape-hint">
+            <Link to="/environments">Open Environments</Link> to start one from the last simulated run.
+          </p>
+        ) : start === "fresh" ? (
           <>
             <label htmlFor="shape-repo" className="muted">
               {kind === "investigate" ? "Where did it happen" : "Which product"}
@@ -341,9 +368,11 @@ function ConversationList({ kind, onPick }: { kind: Kind; onPick?: () => void })
             <p className="muted shape-hint">Reads the epic's branch and its plan, design and tests.</p>
           </>
         )}
-        <button type="button" className="primary" disabled={!canStart || create.isPending} onClick={() => create.mutate()}>
-          {create.isPending ? "Opening…" : copy.newButton}
-        </button>
+        {canStartHere && (
+          <button type="button" className="primary" disabled={!canStart || create.isPending} onClick={() => create.mutate()}>
+            {create.isPending ? "Opening…" : copy.newButton}
+          </button>
+        )}
         {create.isError && <p className="decision-failure">{failureText(create.error)}</p>}
         {list.isLoading ? (
           <p className="muted">Loading…</p>
@@ -527,8 +556,11 @@ function Conversation({ id }: { id: string }) {
   }
   if (!q.data?.conversation) return <p className="muted">Loading…</p>;
   const conversation = q.data.conversation;
-  const copy = COPY[conversation.kind === "investigate" ? "investigate" : "shape"];
+  const copy = COPY[conversation.kind === "investigate" || conversation.kind === "sim-run" ? conversation.kind : "shape"];
   const investigating = conversation.kind === "investigate";
+  const simRun = conversation.kind === "sim-run" ? (conversation.simRun ?? null) : null;
+  // A run's failures end in a fix plan, like an investigation.
+  const fixPlan = investigating || simRun !== null;
   const messages = q.data.messages ?? [];
   // Once the issue is projected, the idea is about its epic and the chat goes on
   // (on the epic's branch). Until then there is nothing to talk to yet.
@@ -540,7 +572,7 @@ function Conversation({ id }: { id: string }) {
   // Spanning the project until it becomes an epic, which lives in one repository.
   const acrossProject = conversation.scope === "project" && !conversation.epic;
   const newProduct = conversation.scope === "new" || !conversation.repo;
-  const canGoNew = !investigating && !newProduct && !conversation.epic && !conversation.issueUrl && opened === null;
+  const canGoNew = !fixPlan && !newProduct && !conversation.epic && !conversation.issueUrl && opened === null;
   // Only the newest proposal is live: an earlier one was superseded in the talk.
   const lastProposalId = [...messages].reverse().find((m) => m.repoProposal)?.id;
   const lastWorkProposal = [...messages].reverse().find((m) => m.workProposal);
@@ -562,7 +594,9 @@ function Conversation({ id }: { id: string }) {
               ? "this product has no repository yet. Ask Claude to propose one, or press Open as work and create it there."
               : conversation.spec
                 ? `read the ${copy.specWord}, then press Open as work — or ask Claude to open it as work.`
-                : investigating
+                : simRun
+                  ? "agree which failures to fix and in what order. Then press Write the fix plan — or ask Claude to open it as work. Fixes that are not code stay with a person."
+                  : investigating
                   ? "keep asking until the cause is clear. Then press Write the fix plan — or ask Claude to open it as work."
                   : "when the idea is clear, press Write the requirement — or ask Claude to open it as work.";
   const where = acrossProject ? (conversation.project?.name ?? "the project") : shortRepo(conversation.repo ?? "");
@@ -575,6 +609,16 @@ function Conversation({ id }: { id: string }) {
             <Link to={copy.base}>{copy.crumb}</Link> › {conversation.title}
           </p>
           <h1>{conversation.title}</h1>
+          {simRun && (
+            <p className="muted shape-planner-link">
+              About{" "}
+              <a href={simRun.runUrl} target="_blank" rel="noreferrer">
+                the simulated run{simRun.ranAt ? ` of ${new Date(simRun.ranAt).toLocaleDateString()}` : ""}
+              </a>{" "}
+              in {simRun.runRepo}
+              {simRun.groupCause ? <> · starting from “{simRun.groupCause}”</> : null} · {simRun.scenarios} failing scenario{simRun.scenarios === 1 ? "" : "s"}
+            </p>
+          )}
           {conversation.plannerItem && (
             <p className="muted shape-planner-link">
               From the planner: <Link to={`/planner/${conversation.plannerItem.id}`}>{conversation.plannerItem.title}</Link>
@@ -589,7 +633,7 @@ function Conversation({ id }: { id: string }) {
                 {" · "}About <Link to={`/work/${conversation.epic.id}`}>{conversation.epic.title}</Link> · reads its branch and documents
               </>
             ) : acrossProject ? (
-              <> · reads the latest main of every repository in {conversation.project?.name ?? "the project"}</>
+              <> · reads the {simRun ? "staging branch" : "latest main"} of every repository in {conversation.project?.name ?? "the project"}</>
             ) : (
               <> · reads the latest main of {shortRepo(conversation.repo!)} and the project's other repositories</>
             )}
@@ -611,7 +655,7 @@ function Conversation({ id }: { id: string }) {
             disabled={writeSpec.isPending || specPending || messages.length === 0}
             onClick={() => (conversation.spec && !showSpec ? setShowSpec(true) : writeSpec.mutate())}
           >
-            {specPending ? "Writing…" : conversation.spec ? (showSpec ? (investigating ? "Fix plan" : "Requirement") : copy.showSpec) : copy.writeSpec}
+            {specPending ? "Writing…" : conversation.spec ? (showSpec ? (fixPlan ? "Fix plan" : "Requirement") : copy.showSpec) : copy.writeSpec}
           </button>
           <button type="button" className="primary" disabled={!conversation.spec || inFactory} onClick={() => setOpening(true)}>
             Open as work
@@ -645,14 +689,16 @@ function Conversation({ id }: { id: string }) {
                 <p className="muted">
                   {conversation.epic
                     ? `Ask anything about ${conversation.epic.title}, or paste a screenshot. Some ways to start:`
-                    : investigating
+                    : simRun
+                      ? "Claude has the run's failures by cause, the cases they cover and the logs. Some ways to start:"
+                      : investigating
                       ? `Describe what you noticed in ${where}: what, roughly when, and who or what it affected. Claude searches the production logs and reads the code. Some ways to start:`
                       : newProduct
                         ? "Describe the product: who it is for, what they do with it, and anything you already know it needs. Paste a sketch if you have one."
                         : `Ask anything about ${where}, or paste a screenshot. Some ways to start:`}
                 </p>
                 <div className="shape-chips">
-                  {(conversation.epic ? EPIC_SUGGESTIONS : investigating ? INVESTIGATE_SUGGESTIONS : SUGGESTIONS).map((s) => (
+                  {(conversation.epic ? EPIC_SUGGESTIONS : simRun ? SIM_RUN_SUGGESTIONS : investigating ? INVESTIGATE_SUGGESTIONS : SUGGESTIONS).map((s) => (
                     <button key={s} type="button" className="chip" disabled={composerBusy} onClick={() => send.mutate({ body: s, files: [] })}>
                       {s}
                     </button>
@@ -783,7 +829,7 @@ function Conversation({ id }: { id: string }) {
           </aside>
         )}
         {showSpec && !specPending && conversation.spec !== null && (
-          <SpecPanel id={id} title={conversation.title} kind={investigating ? "Fix plan" : "Requirement"} spec={conversation.spec} failedNote={conversation.specStatus === "failed" ? conversation.specError : null} onRewrite={() => writeSpec.mutate()} onClose={() => setShowSpec(false)} onSaved={refresh} />
+          <SpecPanel id={id} title={conversation.title} kind={fixPlan ? "Fix plan" : "Requirement"} spec={conversation.spec} failedNote={conversation.specStatus === "failed" ? conversation.specError : null} onRewrite={() => writeSpec.mutate()} onClose={() => setShowSpec(false)} onSaved={refresh} />
         )}
       </div>
 

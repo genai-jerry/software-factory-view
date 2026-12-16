@@ -43,6 +43,8 @@ export const ROUTES: PhoneRoute[] = [
   { path: "/shape/:id", url: `/shape/${IDS.shape}`, ready: "Customers in Sydney get reminders at 3am." },
   { path: "/investigate", url: "/investigate", ready: "Investigate a problem" },
   { path: "/investigate/:id", url: `/investigate/${IDS.investigate}`, ready: "Customers in Sydney get reminders at 3am." },
+  { path: "/sim-run", url: "/sim-run", ready: "Simulated run failures" },
+  { path: "/sim-run/:id", url: `/sim-run/${IDS.simRun}`, ready: "Customers in Sydney get reminders at 3am." },
   { path: "/planner", url: "/planner", ready: "Reminders go out at 3am for customers in Sydney" },
   { path: "/planner/:id", url: `/planner/${IDS.plannerItem}`, ready: /Seen again on Tuesday/ },
   // Opened on its epic, so the case rows are measured too.

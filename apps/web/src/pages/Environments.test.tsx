@@ -67,7 +67,10 @@ const view: EnvironmentsView = {
 };
 
 function show(data: EnvironmentsView, sims: SimRun[] = []) {
-  vi.spyOn(api, "get").mockImplementation((async (path: string) => (path.startsWith("/api/sim-runs") ? { sims } : data)) as never);
+  const noRun = { runRepo: "acme/infra", run: null, counts: null, groups: [], laterUntested: 0, inProgress: null, reason: "No run has left a report yet." };
+  vi.spyOn(api, "get").mockImplementation(
+    (async (path: string) => (path.startsWith("/api/sim-runs/last-run") ? noRun : path.startsWith("/api/sim-runs") ? { sims } : data)) as never,
+  );
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>

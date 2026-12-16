@@ -19,3 +19,4 @@ export * from "./orchestrator.js";
 export * from "./orchestrator-client.js";
 
 export * from "./decisions/index.js";
+export * from "./sim-report.js";
