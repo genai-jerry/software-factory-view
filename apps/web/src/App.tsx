@@ -148,6 +148,8 @@ export function App() {
         <Route path="/shape/:id" element={<ShapePage />} />
         <Route path="/investigate" element={<ShapePage kind="investigate" />} />
         <Route path="/investigate/:id" element={<ShapePage kind="investigate" />} />
+        <Route path="/sim-run" element={<ShapePage kind="sim-run" />} />
+        <Route path="/sim-run/:id" element={<ShapePage kind="sim-run" />} />
         <Route path="/planner" element={<PlannerPage />} />
         <Route path="/planner/:id" element={<PlannerPage />} />
         <Route path="/tests" element={<TestsPage />} />

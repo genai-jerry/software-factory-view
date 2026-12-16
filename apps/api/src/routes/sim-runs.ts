@@ -1,6 +1,7 @@
-import { GitHubHttpError, parseSimulate, TESTING_POLICY_PATH, type UserClient } from "@console/core";
+import { GitHubHttpError, parseSimulateDetails, TESTING_POLICY_PATH, type UserClient } from "@console/core";
 import { repos } from "@console/db";
 import { and, inArray } from "drizzle-orm";
+import { findLastRun, lastRunView } from "../sim-last-run.js";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { requireAuth, userClient, type AppDeps, type RequestCtx } from "../context.js";
 import { githubMessage } from "../gh-write.js";
@@ -43,11 +44,16 @@ const split = (full: string) => {
   return [full.slice(0, i), full.slice(i + 1)] as const;
 };
 
-interface SimRepo {
+export interface SimRepo {
+  repoId: string;
+  projectId: string | null;
   fullName: string;
   stagingBranch: string;
   runRepo: string;
   statusContext: string | null;
+  workflow: string;
+  reportArtifact: string;
+  pack: string;
 }
 
 /**
@@ -55,12 +61,12 @@ interface SimRepo {
  * file has a `simulate` block. A repo whose file says system tests are off is
  * skipped without a read; one GitHub will not show is skipped quietly.
  */
-async function simRepos(deps: AppDeps, ctx: RequestCtx, gh: UserClient, filter: string[] | null): Promise<SimRepo[]> {
+export async function simRepos(deps: AppDeps, ctx: RequestCtx, gh: UserClient, filter: string[] | null): Promise<SimRepo[]> {
   const where = filter
     ? and(inArray(repos.orgId, ctx.orgIds), inArray(repos.id, filter))
     : inArray(repos.orgId, ctx.orgIds);
   const rows = await deps.dbh.db
-    .select({ fullName: repos.fullName, stagingBranch: repos.stagingBranch, systemTests: repos.systemTests })
+    .select({ id: repos.id, projectId: repos.projectId, fullName: repos.fullName, stagingBranch: repos.stagingBranch, systemTests: repos.systemTests })
     .from(repos)
     .where(where);
   const found = await Promise.all(
@@ -71,8 +77,20 @@ async function simRepos(deps: AppDeps, ctx: RequestCtx, gh: UserClient, filter: 
         try {
           const file = await gh.getFileAtRef(owner, name, TESTING_POLICY_PATH);
           if (!file) return null;
-          const sim = parseSimulate(JSON.parse(file.content));
-          return sim && { fullName: r.fullName, stagingBranch: r.stagingBranch ?? "staging", ...sim };
+          const sim = parseSimulateDetails(JSON.parse(file.content));
+          return (
+            sim && {
+              repoId: r.id,
+              projectId: r.projectId,
+              fullName: r.fullName,
+              stagingBranch: r.stagingBranch ?? "staging",
+              runRepo: sim.runRepo,
+              statusContext: sim.statusContext,
+              workflow: sim.workflow,
+              reportArtifact: sim.reportArtifact,
+              pack: sim.pack,
+            }
+          );
         } catch (err) {
           if (err instanceof SignInRequiredError) throw err;
           return null; // unreadable or unparseable: no sim to show for it
@@ -105,7 +123,7 @@ async function readMode(gh: UserClient, runRepo: string): Promise<{ mode: SimMod
 }
 
 /** Turn a refused write into GitHub's own answer, as gh-write.ts does for comments and labels. */
-function refuse(reply: FastifyReply, err: unknown, what: string, runRepo: string) {
+export function refuse(reply: FastifyReply, err: unknown, what: string, runRepo: string) {
   if (err instanceof SignInRequiredError) return reply.code(401).send({ error: err.message, reauth: true });
   if (err instanceof GitHubHttpError) {
     const detail = githubMessage(err);
@@ -151,6 +169,29 @@ export function registerSimRunRoutes(app: FastifyInstance, deps: AppDeps): void 
       }),
     );
     return { sims };
+  });
+
+  /**
+   * The newest run that really tested something, with its failures grouped
+   * by cause; how many later runs tested nothing; and a run in progress.
+   */
+  app.get<{ Querystring: { runRepo?: string } }>("/api/sim-runs/last-run", async (req, reply) => {
+    const ctx = await requireAuth(deps, req, reply);
+    if (!ctx) return;
+    const runRepo = req.query.runRepo ?? "";
+    const gh = userClient(deps, ctx);
+    let sims: SimRepo[];
+    try {
+      sims = (await simRepos(deps, ctx, gh, null)).filter((s) => s.runRepo === runRepo);
+    } catch (err) {
+      return refuse(reply, err, "read the testing settings", "your repositories");
+    }
+    if (sims.length === 0) return reply.code(404).send({ error: "no repository of yours runs its simulated tests there" });
+    try {
+      return await lastRunView(deps, ctx, gh, sims, await findLastRun(deps, gh, sims));
+    } catch (err) {
+      return refuse(reply, err, "read the simulated runs", runRepo);
+    }
   });
 
   /** Only a run repo some repo of this user's orgs names may be switched or run. */

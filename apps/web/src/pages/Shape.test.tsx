@@ -35,6 +35,8 @@ function renderAt(path: string) {
           <Route path="/shape/:id" element={<ShapePage />} />
           <Route path="/investigate" element={<ShapePage kind="investigate" />} />
           <Route path="/investigate/:id" element={<ShapePage kind="investigate" />} />
+          <Route path="/sim-run" element={<ShapePage kind="sim-run" />} />
+          <Route path="/sim-run/:id" element={<ShapePage kind="sim-run" />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -685,6 +687,51 @@ describe("Investigate", () => {
   });
 });
 
+
+describe("A simulated run's failures", () => {
+  const found: ShapeConversation = {
+    conversation: {
+      ...conversation.conversation,
+      kind: "sim-run",
+      title: "Sim failures: Needs the openai API key",
+      orgId: "o1",
+      spec: null,
+      scope: "project",
+      project: { id: "p1", name: "Beacon", repos: [{ id: "r1", fullName: "acme/api" }] },
+      simRun: { runRepo: "acme/infra", runUrl: "https://github.com/acme/infra/actions/runs/100", ranAt: "2026-12-13T09:07:35Z", groupCause: "Needs the openai API key", scenarios: 3 },
+    },
+    messages: [],
+  };
+  const open = () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/api/shape?kind=sim-run") return { conversations: [{ ...summaries[0]!, kind: "sim-run", title: found.conversation.title }] };
+      if (path === "/api/work/targets") return targets;
+      if (path === "/api/shape/c1") return found;
+      if (path.startsWith("/api/board")) return { columns: [], cards };
+      return {};
+    });
+  };
+
+  it("lists the analyses, started from Environments rather than here", async () => {
+    open();
+    renderAt("/sim-run");
+    expect((await screen.findAllByRole("heading", { name: "Simulated run failures" })).length).toBeGreaterThan(0);
+    expect(screen.getByRole("link", { name: "Open Environments" })).toHaveAttribute("href", "/environments");
+    expect(screen.queryByRole("button", { name: /^New/ })).toBeNull();
+    expect(await screen.findByText("Sim failures: Needs the openai API key")).toBeInTheDocument();
+  });
+
+  it("names the run and the cause it started from, and ends in a fix plan", async () => {
+    open();
+    renderAt("/sim-run/c1");
+    expect(await screen.findByRole("button", { name: "Write the fix plan" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /the simulated run of/ })).toHaveAttribute("href", "https://github.com/acme/infra/actions/runs/100");
+    expect(screen.getByText(/starting from “Needs the openai API key” · 3 failing scenarios/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Which of these are environment problems, product bugs or broken tests?" })).toBeInTheDocument();
+    expect(screen.getByText(/reads the staging branch of every repository in Beacon/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Treat it as a new product/ })).toBeNull();
+  });
+});
 
 /**
  * Epic #178, design D6 — spec scenario "Finding past conversations": at 360px
