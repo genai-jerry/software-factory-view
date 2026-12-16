@@ -716,6 +716,10 @@ export interface ShapeEpicRef {
 export interface ShapeConversationSummary {
   id: string;
   title: string;
+  /** False for a teammate's conversation (listed under Team). */
+  mine?: boolean;
+  /** Who started it. */
+  owner?: string;
   /** `investigate`: finding what went wrong in production. `sim-run`: a simulated run's failures. Absent or `shape`: shaping an idea. */
   kind?: "shape" | "investigate" | "sim-run";
   /** Null for a new product, which has no repository until it is opened as work. */
@@ -752,6 +756,10 @@ export interface ShapeMessage {
   /** A test talk proposed new system test cases; Compass opens them as work on a button. */
   testsProposal?: TestsProposal | null;
   attachments: ShapeAttachment[];
+  /** A question's asker: conversations are open to the team. */
+  author?: string;
+  /** False when a teammate asked it. */
+  mine?: boolean;
   /** An answer is written in the background: pending until it lands, failed with `error` when it did not. */
   status?: "pending" | "done" | "failed";
   error?: string | null;
@@ -761,6 +769,10 @@ export interface ShapeMessage {
 export interface ShapeConversation {
   conversation: {
     id: string;
+    /** False when a teammate started it: anyone in the team may open it, ask in it and open its work. */
+    mine?: boolean;
+    /** Who started it. */
+    owner?: string;
     kind?: "shape" | "investigate" | "tests" | "sim-run";
     title: string;
     repoId: string | null;

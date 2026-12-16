@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { CredentialStore, encryptSecret, loadConfig } from "@console/core";
-import { artifactCache, changeArtifacts, changes, estates, issues, memberships, orgs, plannerComments, plannerItems, projects, repos, sessions, users } from "@console/db";
+import { artifactCache, auditLog, changeArtifacts, changes, estates, issues, memberships, orgs, plannerComments, plannerItems, projects, repos, sessions, users } from "@console/db";
 import { eq, sql } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -29,6 +29,8 @@ let deps: AppDeps;
 let app: Awaited<ReturnType<typeof buildApp>>;
 const jerryCookie = "console_session=sess-jerry";
 const otherCookie = "console_session=sess-other";
+const viewerCookie = "console_session=sess-viewer";
+const outsiderCookie = "console_session=sess-outsider";
 const headers = (cookie: string) => ({ cookie, "x-console-csrf": "1", "content-type": "application/json" });
 const id: Record<string, string> = {};
 const PNG_B64 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]).toString("base64");
@@ -70,15 +72,23 @@ beforeAll(async () => {
   const d = deps.dbh.db;
   const jerry = (await d.insert(users).values({ ghUserId: 1, login: "jerry", encryptedOauthToken: encryptSecret("user-token", MASTER_KEY) }).returning())[0]!;
   const other = (await d.insert(users).values({ ghUserId: 2, login: "other", encryptedOauthToken: encryptSecret("other-token", MASTER_KEY) }).returning())[0]!;
+  const viewer = (await d.insert(users).values({ ghUserId: 3, login: "viewer", encryptedOauthToken: encryptSecret("viewer-token", MASTER_KEY) }).returning())[0]!;
+  const outsider = (await d.insert(users).values({ ghUserId: 4, login: "outsider", encryptedOauthToken: encryptSecret("outsider-token", MASTER_KEY) }).returning())[0]!;
   const org = (await d.insert(orgs).values({ name: "acme" }).returning())[0]!;
+  const elsewhere = (await d.insert(orgs).values({ name: "elsewhere" }).returning())[0]!;
   await d.insert(memberships).values([
     { orgId: org.id, userId: jerry.id, role: "owner" },
     { orgId: org.id, userId: other.id, role: "member" },
+    { orgId: org.id, userId: viewer.id, role: "viewer" },
+    { orgId: elsewhere.id, userId: outsider.id, role: "owner" },
   ]);
   await d.insert(sessions).values([
     { id: "sess-jerry", userId: jerry.id, expiresAt: new Date(Date.now() + 3600_000) },
     { id: "sess-other", userId: other.id, expiresAt: new Date(Date.now() + 3600_000) },
+    { id: "sess-viewer", userId: viewer.id, expiresAt: new Date(Date.now() + 3600_000) },
+    { id: "sess-outsider", userId: outsider.id, expiresAt: new Date(Date.now() + 3600_000) },
   ]);
+  id.other = other.id;
   const estate = (await d.insert(estates).values({ orgId: org.id, name: "acme", installationId: 1 }).returning())[0]!;
   const repo = (await d.insert(repos).values({ orgId: org.id, estateId: estate.id, ghNodeId: "R1", fullName: "acme/app" }).returning())[0]!;
   id.repo = repo.id;
@@ -238,12 +248,13 @@ describe("Shape", () => {
     expect(shown.messages[1]!.bodyHtml).toContain("I see the leads table.");
     expect(shown.messages[1]!.bodyHtml).not.toContain("<h1>Leads</h1>");
 
-    // The attachment serves its bytes to its author only.
+    // The attachment serves its bytes to the team, and to no one outside it.
     const bytes = await app.inject({ method: "GET", url: attachment.url, headers: { cookie: jerryCookie } });
     expect(bytes.statusCode).toBe(200);
     expect(bytes.headers["content-type"]).toBe("image/png");
     expect(bytes.rawPayload.length).toBe(12);
-    expect((await app.inject({ method: "GET", url: attachment.url, headers: { cookie: otherCookie } })).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: attachment.url, headers: { cookie: otherCookie } })).statusCode).toBe(200);
+    expect((await app.inject({ method: "GET", url: attachment.url, headers: { cookie: outsiderCookie } })).statusCode).toBe(404);
 
     // Second message: the orchestrator reported no session, so it starts
     // cold again and carries the earlier turns as context.
@@ -303,9 +314,48 @@ describe("Shape", () => {
     expect(list[0]).toMatchObject({ title: "Calling status on the leads page", hasSpec: true, issueUrl: "https://github.com/acme/app/issues/77" });
   });
 
-  it("keeps a conversation private to its author", async () => {
-    expect((await app.inject({ method: "GET", url: `/api/shape/${id.conv}`, headers: { cookie: otherCookie } })).statusCode).toBe(404);
+  it("opens a conversation to the team, and to no one outside it", async () => {
+    const theirs = await view(id.conv!, otherCookie);
+    expect(theirs.conversation).toMatchObject({ id: id.conv, mine: false, owner: "jerry" });
+    expect(theirs.messages[0]).toMatchObject({ role: "user", author: "jerry", mine: false });
+    // Their own list is theirs; the team's lists Jerry's, with whose it is.
     expect((await app.inject({ method: "GET", url: "/api/shape", headers: { cookie: otherCookie } })).json()).toEqual({ conversations: [] });
+    const team = (await app.inject({ method: "GET", url: "/api/shape?who=team", headers: { cookie: otherCookie } })).json() as { conversations: Array<{ id: string; mine: boolean; owner: string }> };
+    expect(team.conversations).toEqual([expect.objectContaining({ id: id.conv, mine: false, owner: "jerry" })]);
+    expect((await app.inject({ method: "GET", url: "/api/shape?who=team", headers: { cookie: jerryCookie } })).json()).toEqual({ conversations: [] });
+    // Only its starter removes it.
+    expect((await app.inject({ method: "DELETE", url: `/api/shape/${id.conv}`, headers: { cookie: otherCookie, "x-console-csrf": "1" } })).statusCode).toBe(404);
+    // A viewer reads it but does not add to it.
+    expect((await view(id.conv!, viewerCookie)).conversation.id).toBe(id.conv);
+    expect((await app.inject({ method: "POST", url: `/api/shape/${id.conv}/messages`, headers: headers(viewerCookie), payload: { text: "hi" } })).statusCode).toBe(403);
+    // Another organisation never sees it.
+    expect((await app.inject({ method: "GET", url: `/api/shape/${id.conv}`, headers: { cookie: outsiderCookie } })).statusCode).toBe(404);
+    expect((await app.inject({ method: "GET", url: "/api/shape?who=team", headers: { cookie: outsiderCookie } })).json()).toEqual({ conversations: [] });
+  });
+
+  it("lets a teammate ask in a conversation and open its work under their own name", async () => {
+    const created = await app.inject({ method: "POST", url: "/api/shape", headers: headers(jerryCookie), payload: { repoId: id.repo } });
+    const convId = (created.json() as { id: string }).id;
+    // The teammate has no subscription token yet: they are asked to add theirs, not given Jerry's.
+    stubNetwork("unused");
+    expect((await say(convId, { text: "What breaks if leads have no phone?" }, otherCookie)).statusCode).not.toBe(202);
+    await savePersonalToken(deps, id.other!, "other-claude-token");
+    stubNetwork("Calls to them are skipped.");
+    expect((await say(convId, { text: "What breaks if leads have no phone?" }, otherCookie)).statusCode).toBe(202);
+    const shown = await view(convId, jerryCookie);
+    expect(shown.messages[0]).toMatchObject({ role: "user", author: "other", mine: false });
+    expect(shown.messages[1]).toMatchObject({ role: "assistant", status: "done" });
+
+    stubNetwork(REQUIREMENT);
+    expect((await app.inject({ method: "POST", url: `/api/shape/${convId}/spec`, headers: headers(otherCookie), payload: {} })).statusCode).toBe(202);
+    await settlePendingAnswers();
+    const calls = stubNetwork("");
+    const work = await app.inject({ method: "POST", url: `/api/shape/${convId}/work`, headers: headers(otherCookie), payload: { title: "Skip leads with no phone" } });
+    expect(work.statusCode).toBe(200);
+    expect(calls.some((c) => c.url.endsWith("/repos/acme/app/issues"))).toBe(true);
+    // The work is theirs: the factory runs it on their subscription.
+    const added = await deps.dbh.db.select().from(auditLog).where(eq(auditLog.action, "work.add"));
+    expect(added.at(-1)!.actorUserId).toBe(id.other);
   });
 
   it("refuses an attachment that is not an image or is too large", async () => {
@@ -777,7 +827,7 @@ describe("Shape about a new product", () => {
     expect(String(ask.body!.context)).toContain("Person: A translator app");
     expect(((await view(convId)) as { messages: unknown[] }).messages).toHaveLength(4);
 
-    expect((await app.inject({ method: "POST", url: `/api/shape/${convId}/new-product`, headers: headers("console_session=sess-other"), payload: {} })).statusCode).toBe(404);
+    expect((await app.inject({ method: "POST", url: `/api/shape/${convId}/new-product`, headers: headers(outsiderCookie), payload: {} })).statusCode).toBe(404);
   });
 });
 

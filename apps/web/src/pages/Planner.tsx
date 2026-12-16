@@ -475,11 +475,8 @@ function ItemDetails({ item }: { item: PlannerItem }) {
         <>
           <dt>Conversation</dt>
           <dd>
-            {item.conversation.mine ? (
-              <Link to={`${item.conversation.kind === "investigate" ? "/investigate" : "/shape"}/${item.conversation.id}`}>{item.conversation.title}</Link>
-            ) : (
-              item.conversation.title
-            )}
+            {/* Conversations are open to the whole team. */}
+            <Link to={`${item.conversation.kind === "investigate" ? "/investigate" : "/shape"}/${item.conversation.id}`}>{item.conversation.title}</Link>
             {" — "}Conversation started by {item.conversation.startedBy}
           </dd>
         </>

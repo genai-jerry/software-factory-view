@@ -542,13 +542,13 @@ describe("Planner page — Shape this and Investigate this", () => {
     expect(await screen.findByText("Shape conversation open")).toBeInTheDocument();
   });
 
-  it("shows who started the conversation and the issue, and opens the conversation only for its author", async () => {
+  it("shows who started the conversation and the issue, and opens the conversation for the whole team", async () => {
     const linked = item({ conversation: { id: "c5", kind: "investigate", title: "Why are Not Interested leads called?", startedBy: "Asha", mine: false }, issue: { url: "https://github.com/acme/beacon-api/issues/62", number: 62, repo: "acme/beacon-api" } });
     serve(linked);
     const r = renderWithShape("/planner/i1");
     let sheet = await screen.findByRole("dialog", { name: linked.title });
     expect(await within(sheet).findByText(/Conversation started by Asha/)).toBeInTheDocument();
-    expect(within(sheet).queryByRole("link", { name: "Why are Not Interested leads called?" })).not.toBeInTheDocument();
+    expect(within(sheet).getByRole("link", { name: "Why are Not Interested leads called?" })).toHaveAttribute("href", "/investigate/c5");
     expect(within(sheet).getByRole("link", { name: "acme/beacon-api#62" })).toHaveAttribute("href", "https://github.com/acme/beacon-api/issues/62");
     r.unmount();
 

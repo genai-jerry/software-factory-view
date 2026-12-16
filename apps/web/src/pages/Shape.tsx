@@ -256,9 +256,14 @@ function ConversationList({ kind, onPick }: { kind: Kind; onPick?: () => void })
   const navigate = useNavigate();
   const qc = useQueryClient();
   const copy = COPY[kind];
+  // Your own conversations, or the rest of the team's: every one is open to the team.
+  const [who, setWho] = useState<"mine" | "team">("mine");
   const list = useQuery({
-    queryKey: ["shape", "list", kind],
-    queryFn: () => api.get<{ conversations: ShapeConversationSummary[] }>(kind === "shape" ? "/api/shape" : `/api/shape?kind=${kind}`),
+    queryKey: ["shape", "list", kind, who],
+    queryFn: () => {
+      const qs = new URLSearchParams({ ...(kind === "shape" ? {} : { kind }), ...(who === "team" ? { who } : {}) }).toString();
+      return api.get<{ conversations: ShapeConversationSummary[] }>(qs ? `/api/shape?${qs}` : "/api/shape");
+    },
   });
   const targets = useQuery({ queryKey: ["work-targets"], queryFn: () => api.get<{ targets: Target[] }>("/api/work/targets") });
   const focus = useFocus();
@@ -374,10 +379,18 @@ function ConversationList({ kind, onPick }: { kind: Kind; onPick?: () => void })
           </button>
         )}
         {create.isError && <p className="decision-failure">{failureText(create.error)}</p>}
+        <div className="shape-start-pick shape-who" role="radiogroup" aria-label="Whose conversations">
+          <label className={who === "mine" ? "on" : ""}>
+            <input type="radio" name={`shape-who-${kind}`} checked={who === "mine"} onChange={() => setWho("mine")} /> Mine
+          </label>
+          <label className={who === "team" ? "on" : ""}>
+            <input type="radio" name={`shape-who-${kind}`} checked={who === "team"} onChange={() => setWho("team")} /> Team
+          </label>
+        </div>
         {list.isLoading ? (
           <p className="muted">Loading…</p>
         ) : conversations.length === 0 ? (
-          <p className="muted shape-empty">{copy.empty}</p>
+          <p className="muted shape-empty">{who === "team" ? "No one else in the team has started one yet." : copy.empty}</p>
         ) : (
           <ul className="shape-convs">
             {shownConversations.map((c) => (
@@ -385,6 +398,7 @@ function ConversationList({ kind, onPick }: { kind: Kind; onPick?: () => void })
                 <Link to={`${copy.base}/${c.id}`} onClick={onPick}>
                   <span className="shape-conv-title">{c.title}</span>
                   {c.epic && <span className="shape-conv-epic muted">About {c.epic.title}</span>}
+                  {c.mine === false && c.owner && <span className="shape-conv-epic muted">Started by {c.owner}</span>}
                   <span className="shape-conv-meta">
                     {c.scope === "new" || !c.repo ? <NewProductChip /> : c.scope === "project" && !c.epic ? <ProjectChip name={c.projectName ?? "the project"} /> : <RepoChip fullName={c.repo} />}
                     {c.issueUrl ? <span className="stage-chip done">opened</span> : c.hasSpec ? <span className="stage-chip decide">spec</span> : null}
@@ -552,7 +566,7 @@ function Conversation({ id }: { id: string }) {
 
   if (q.isError) {
     const err = q.error as ApiError;
-    return <div className="banner error">{err.status === 404 ? "This idea is not yours, or it was removed." : err.message}</div>;
+    return <div className="banner error">{err.status === 404 ? "This conversation was removed, or it belongs to another organisation." : err.message}</div>;
   }
   if (!q.data?.conversation) return <p className="muted">Loading…</p>;
   const conversation = q.data.conversation;
@@ -617,6 +631,12 @@ function Conversation({ id }: { id: string }) {
               </a>{" "}
               in {simRun.runRepo}
               {simRun.groupCause ? <> · starting from “{simRun.groupCause}”</> : null} · {simRun.scenarios} failing scenario{simRun.scenarios === 1 ? "" : "s"}
+            </p>
+          )}
+          {conversation.mine === false && (
+            <p className="muted shape-team-note">
+              Started by {conversation.owner ?? "a teammate"}. You can ask here too: your questions run on your own Claude subscription, and work you open from it runs
+              under you.
             </p>
           )}
           {conversation.plannerItem && (
@@ -908,6 +928,7 @@ export function Message({
     <div className={`shape-msg ${m.role}`}>
       {m.role === "user" ? (
         <div className="shape-bubble user">
+          {m.mine === false && m.author && <p className="shape-author muted">{m.author}</p>}
           {m.attachments.length > 0 && (
             <div className="shape-thumbs">
               {m.attachments.map((a) => (
