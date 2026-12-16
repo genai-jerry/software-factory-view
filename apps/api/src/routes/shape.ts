@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mcpPayloadFor } from "../mcp-servers.js";
 import { sourcesBlock } from "@console/insight";
 import { issues, movePlannerStatus, plannerComments, plannerItems, projects, repos, shapeAttachments, shapeConversations, shapeMessages, users } from "@console/db";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, notInArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, notInArray } from "drizzle-orm";
 import { auditLog } from "@console/db";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Db } from "@console/db";
@@ -468,18 +468,28 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     return epic ? `factory/epic-${epic.number}` : null;
   }
 
-  async function own(ctx: RequestCtx, id: string, reply: FastifyReply): Promise<Owned | null> {
+  /**
+   * A conversation anyone in its organisation may open: read it, ask in it,
+   * write its requirement and open its work (which then runs under whoever
+   * opened it). `ownerOnly` keeps a call to the person who started it.
+   */
+  async function own(ctx: RequestCtx, id: string, reply: FastifyReply, opts: { ownerOnly?: boolean } = {}): Promise<Owned | null> {
     const row = (
       await db
         .select({ conv: shapeConversations, repoFullName: repos.fullName, projectId: repos.projectId, projectName: projects.name })
         .from(shapeConversations)
         .leftJoin(repos, eq(repos.id, shapeConversations.repoId))
         .leftJoin(projects, eq(projects.id, repos.projectId))
-        .where(and(eq(shapeConversations.id, id), eq(shapeConversations.userId, ctx.userId), inArray(shapeConversations.orgId, ctx.orgIds)))
+        .where(and(eq(shapeConversations.id, id), inArray(shapeConversations.orgId, ctx.orgIds)))
         .limit(1)
     )[0];
-    if (!row) {
+    if (!row || (opts.ownerOnly && row.conv.userId !== ctx.userId)) {
       void reply.code(404).send({ error: "conversation not found" });
+      return null;
+    }
+    // A viewer reads a teammate's conversation; asking in it or opening its work changes things.
+    if (row.conv.userId !== ctx.userId && reply.request.method !== "GET" && !canWrite(await orgRole(deps, ctx, row.conv.orgId))) {
+      void reply.code(403).send({ error: "viewers can read a teammate's conversation but not add to it" });
       return null;
     }
     return { ...row.conv, repoFullName: row.repoFullName, projectId: row.projectId, projectName: row.projectName };
@@ -508,7 +518,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     return db.select().from(shapeMessages).where(eq(shapeMessages.conversationId, conversationId)).orderBy(asc(shapeMessages.createdAt));
   }
 
-  app.get<{ Querystring: { repoId?: string; epicId?: string; kind?: string; projectId?: string; caseId?: string } }>("/api/shape", async (req, reply) => {
+  app.get<{ Querystring: { repoId?: string; epicId?: string; kind?: string; projectId?: string; caseId?: string; who?: string } }>("/api/shape", async (req, reply) => {
     const ctx = await requireAuth(deps, req, reply);
     if (!ctx) return;
     const rows = await db
@@ -519,14 +529,18 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         epicNumber: issues.number,
         epicTitle: issues.title,
         epicState: issues.factoryState,
+        ownerName: users.name,
+        ownerLogin: users.login,
       })
       .from(shapeConversations)
       .leftJoin(repos, eq(repos.id, shapeConversations.repoId))
       .leftJoin(projects, eq(projects.id, repos.projectId))
       .leftJoin(issues, eq(issues.id, shapeConversations.epicIssueId))
+      .leftJoin(users, eq(users.id, shapeConversations.userId))
       .where(
         and(
-          eq(shapeConversations.userId, ctx.userId),
+          // The person's own and, with `who=team`, the rest of the team's.
+          req.query.who === "team" ? ne(shapeConversations.userId, ctx.userId) : eq(shapeConversations.userId, ctx.userId),
           inArray(shapeConversations.orgId, ctx.orgIds),
           // Ideas, investigations and test talks are separate lists.
           eq(shapeConversations.kind, kindOf(req.query.kind)),
@@ -543,8 +557,10 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
       )
       .orderBy(desc(shapeConversations.updatedAt));
     return {
-      conversations: rows.map(({ conv, repo, projectName, epicNumber, epicTitle, epicState }) => ({
+      conversations: rows.map(({ conv, repo, projectName, epicNumber, epicTitle, epicState, ownerName, ownerLogin }) => ({
         id: conv.id,
+        mine: conv.userId === ctx.userId,
+        owner: ownerName || ownerLogin || "someone",
         title: conv.title,
         kind: conv.kind,
         repo,
@@ -815,10 +831,13 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     }
     const epic = await epicRef(conv.epicIssueId);
     const messages = await messagesOf(conv.id);
+    const names = await namesOf([conv.userId, ...messages.map((m) => m.authorUserId)]);
     return {
       conversation: {
         id: conv.id,
         orgId: conv.orgId,
+        mine: conv.userId === ctx.userId,
+        owner: names.get(conv.userId) ?? "someone",
         kind: conv.kind,
         title: conv.title,
         repoId: conv.repoId,
@@ -846,14 +865,25 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
             }
           : null,
       },
-      messages: messages.map(messageDto),
+      messages: messages.map((m) => ({
+        ...messageDto(m),
+        // In a shared thread each question says who asked it; older ones were the owner's.
+        ...(m.role === "user" ? { author: names.get(m.authorUserId ?? conv.userId) ?? "someone", mine: (m.authorUserId ?? conv.userId) === ctx.userId } : {}),
+      })),
     };
   });
+
+  async function namesOf(ids: Array<string | null>): Promise<Map<string, string>> {
+    const want = [...new Set(ids.filter((x): x is string => Boolean(x)))];
+    if (want.length === 0) return new Map();
+    const rows = await db.select({ id: users.id, name: users.name, login: users.login }).from(users).where(inArray(users.id, want));
+    return new Map(rows.map((r) => [r.id, r.name || r.login]));
+  }
 
   app.delete<{ Params: { id: string } }>("/api/shape/:id", async (req, reply) => {
     const ctx = await requireAuth(deps, req, reply);
     if (!ctx) return;
-    const conv = await own(ctx, req.params.id, reply);
+    const conv = await own(ctx, req.params.id, reply, { ownerOnly: true });
     if (!conv) return;
     await db.delete(shapeConversations).where(eq(shapeConversations.id, conv.id));
     return { ok: true };
@@ -890,7 +920,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         .select({ att: shapeAttachments })
         .from(shapeAttachments)
         .innerJoin(shapeConversations, eq(shapeConversations.id, shapeAttachments.conversationId))
-        .where(and(eq(shapeAttachments.id, req.params.id), eq(shapeConversations.userId, ctx.userId)))
+        .where(and(eq(shapeAttachments.id, req.params.id), inArray(shapeConversations.orgId, ctx.orgIds)))
         .limit(1)
     )[0];
     if (!row) return reply.code(404).send({ error: "attachment not found" });
@@ -1144,6 +1174,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
       orgId: conv.orgId,
       conversationId: conv.id,
       role: "user",
+      authorUserId: ctx.userId,
       body: text || "(an image)",
       attachments: attachments.map((a) => ({ id: a.id, name: a.name, mime: a.mime })),
     });

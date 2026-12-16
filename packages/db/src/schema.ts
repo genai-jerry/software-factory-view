@@ -687,6 +687,8 @@ export const shapeMessages = pgTable(
     orgId: uuid("org_id").notNull(),
     conversationId: uuid("conversation_id").notNull().references(() => shapeConversations.id, { onDelete: "cascade" }),
     role: text("role").notNull(), // user | assistant
+    /** Who asked a user message; the conversation is open to the team. Null on older rows: the owner asked them. */
+    authorUserId: uuid("author_user_id"),
     body: text("body").notNull(),
     attachments: jsonb("attachments").$type<Array<{ id: string; name: string; mime: string }>>().notNull().default([]),
     inputTokens: integer("input_tokens").notNull().default(0),

@@ -98,6 +98,32 @@ describe("ShapePage", () => {
     expect(link.parentElement).toHaveTextContent("From the planner: Not Interested prospect being called");
   });
 
+  it("lists the team's investigations under Team, and opens a teammate's with who started it and who asked", async () => {
+    const theirs: ShapeConversationSummary = { ...summaries[0]!, id: "c7", title: "Calls to opted-out leads", mine: false, owner: "Asha" };
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/api/shape?kind=investigate") return { conversations: [] };
+      if (path === "/api/shape?kind=investigate&who=team") return { conversations: [theirs] };
+      if (path === "/api/work/targets") return targets;
+      if (path === "/api/shape/c7")
+        return {
+          conversation: { ...conversation.conversation, id: "c7", kind: "investigate", title: "Calls to opted-out leads", mine: false, owner: "Asha" },
+          messages: [{ ...conversation.messages[0]!, author: "Asha", mine: false }, conversation.messages[1]!],
+        };
+      if (path.startsWith("/api/board")) return { columns: [], cards };
+      return {};
+    });
+    renderAt("/investigate");
+    expect(await screen.findByText(/Nothing investigated yet/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("radio", { name: "Team" }));
+    const link = await screen.findByRole("link", { name: /Calls to opted-out leads/ });
+    expect(link).toHaveTextContent("Started by Asha");
+    expect(link).toHaveAttribute("href", "/investigate/c7");
+
+    renderAt("/investigate/c7");
+    expect(await screen.findByText(/Started by Asha\. You can ask here too/)).toBeInTheDocument();
+    expect(screen.getByText("Asha", { selector: ".shape-author" })).toBeInTheDocument();
+  });
+
   it("shows no planner line on a conversation not started from an item", async () => {
     renderAt("/shape/c1");
     expect(await screen.findByRole("heading", { level: 1, name: "Day-wise calling panel" })).toBeInTheDocument();

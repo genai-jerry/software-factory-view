@@ -150,10 +150,11 @@ describe("starting a conversation from a planner item", () => {
     expect(qConv.kind).toBe("shape");
   });
 
-  it("keeps the messages private while the item shows the link (The conversation stays private)", async () => {
+  it("opens the linked conversation to the team (conversations are shared across the team)", async () => {
     const convId = (await itemRow(id["Callback reminders"]!)).conversationId!;
     const other = await app.inject({ method: "GET", url: `/api/shape/${convId}`, headers: headers("s-ben") });
-    expect(other.statusCode).toBe(404);
+    expect(other.statusCode).toBe(200);
+    expect(other.json()).toMatchObject({ conversation: { mine: false } });
     const mine = await app.inject({ method: "GET", url: `/api/shape/${convId}`, headers: headers("s-anna") });
     expect(mine.statusCode).toBe(200);
     // The conversation links back to its item (The conversation links back).
