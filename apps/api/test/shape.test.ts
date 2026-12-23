@@ -12,7 +12,7 @@ import { buildApp } from "../src/app.js";
 import type { AppDeps } from "../src/context.js";
 import { savePersonalToken } from "../src/personal-token.js";
 import { askOwners, userAgentTokens } from "@console/db";
-import { pendingAnswers, settlePendingAnswers, settleStale, splitMocks } from "../src/routes/shape.js";
+import { NAME_IT, liftTitle, pendingAnswers, settlePendingAnswers, settleStale, splitMocks } from "../src/routes/shape.js";
 import { ASK_GONE } from "../src/orchestrator-dispatch.js";
 import { shapeConversations, shapeMessages } from "@console/db";
 
@@ -167,6 +167,18 @@ const REQUIREMENT = [
   "````openspec proposal.md\n## Why\nSetters call the same lead twice.\n\n## Interpretations taken\n1. Today means the setter's own day.\n````",
   "````openspec specs/lead-calling-status/spec.md\n## ADDED Requirements\n\n### Requirement: Calling status\nThe leads page SHALL show today's calling status.\n\n#### Scenario: A lead called today\n- **WHEN** a setter calls a lead\n- **THEN** it shows Called today\n````",
 ].join("\n\n");
+
+describe("liftTitle", () => {
+  it("takes the last title line out of the answer and tidies it", () => {
+    expect(liftTitle("The booking came first.\n\n<!-- title: \"Appointments booked before the lead agreed.\" -->\n")).toEqual({
+      body: "The booking came first.",
+      title: "Appointments booked before the lead agreed",
+    });
+    expect(liftTitle("No name here.")).toEqual({ body: "No name here.", title: null });
+    expect(liftTitle("A\n<!-- title:   -->")).toEqual({ body: "A", title: null });
+    expect(liftTitle(`x\n<!-- title: ${"w".repeat(100)} -->`).title).toHaveLength(78);
+  });
+});
 
 describe("splitMocks", () => {
   it("lifts ```html fences out of the prose and leaves a pointer", () => {
@@ -982,3 +994,61 @@ describe("Investigate and project-scoped tools", () => {
   });
 });
 
+describe("Conversation names", () => {
+  const askOf = (calls: Array<{ url: string; body: Record<string, unknown> | null }>) => calls.find((c) => c.url === `${ORCH}/asks`)!;
+
+  it("names an investigation from Claude's first answer, keeps a person's rename, and lets a viewer only read", async () => {
+    const created = await app.inject({ method: "POST", url: "/api/shape", headers: headers(jerryCookie), payload: { repoId: id.repo, kind: "investigate" } });
+    const convId = (created.json() as { id: string }).id;
+    expect((await view(convId)).conversation.title).toBe("New investigation");
+
+    // The first question stands in while Claude thinks; the ask is told to name it.
+    let calls = stubNetwork("The appointment was booked before the lead said yes.\n\n<!-- title: Appointments booked before the lead agreed -->");
+    const first = await app.inject({ method: "POST", url: `/api/shape/${convId}/messages`, headers: headers(jerryCookie), payload: { text: "Why was this lead booked at 5:30?\nThey asked for Saturday." } });
+    expect(first.json()).toMatchObject({ conversation: { title: "Why was this lead booked at 5:30?" } });
+    await settlePendingAnswers();
+    expect(String(askOf(calls).body!.context)).toContain(NAME_IT);
+    let shown = await view(convId);
+    expect(shown.conversation.title).toBe("Appointments booked before the lead agreed");
+    expect(shown.messages[1].body).toBe("The appointment was booked before the lead said yes.");
+    expect(shown.messages[1].bodyHtml).not.toContain("title:");
+
+    // Named: the next ask is not asked again, and a stray title line changes nothing.
+    calls = stubNetwork("GoHighLevel refused the move.\n<!-- title: Something else -->");
+    await say(convId, { text: "Why did the move fail?" });
+    expect(String(askOf(calls).body!.context)).not.toContain(NAME_IT);
+    shown = await view(convId);
+    expect(shown.conversation.title).toBe("Appointments booked before the lead agreed");
+    expect(shown.messages[3].body).toBe("GoHighLevel refused the move.");
+
+    // A person's name stands.
+    const renamed = await app.inject({ method: "PATCH", url: `/api/shape/${convId}`, headers: headers(otherCookie), payload: { title: "  GHL   booking before consent " } });
+    expect(renamed.statusCode).toBe(200);
+    expect(renamed.json()).toEqual({ title: "GHL booking before consent" });
+    expect((await app.inject({ method: "PATCH", url: `/api/shape/${convId}`, headers: headers(jerryCookie), payload: { title: "   " } })).statusCode).toBe(400);
+    expect((await app.inject({ method: "PATCH", url: `/api/shape/${convId}`, headers: headers(viewerCookie), payload: { title: "Mine now" } })).statusCode).toBe(403);
+    expect((await app.inject({ method: "PATCH", url: `/api/shape/${convId}`, headers: headers(outsiderCookie), payload: { title: "Mine now" } })).statusCode).toBe(404);
+    expect((await view(convId)).conversation.title).toBe("GHL booking before consent");
+  });
+
+  it("does not let Claude overwrite a rename made while it was thinking", async () => {
+    const created = await app.inject({ method: "POST", url: "/api/shape", headers: headers(jerryCookie), payload: { repoId: id.repo, kind: "investigate" } });
+    const convId = (created.json() as { id: string }).id;
+    stubNetwork("Found it.\n<!-- title: Claude's name -->");
+    await app.inject({ method: "POST", url: `/api/shape/${convId}/messages`, headers: headers(jerryCookie), payload: { text: "Calls at 3am" } });
+    await app.inject({ method: "PATCH", url: `/api/shape/${convId}`, headers: headers(jerryCookie), payload: { title: "Night calls" } });
+    await settlePendingAnswers();
+    const shown = await view(convId);
+    expect(shown.conversation.title).toBe("Night calls");
+    expect(shown.messages[1].body).toBe("Found it.");
+  });
+
+  it("asks nothing of a conversation that starts with a name", async () => {
+    const created = await app.inject({ method: "POST", url: "/api/shape", headers: headers(jerryCookie), payload: { repoId: id.repo, title: "Callback reminders" } });
+    const convId = (created.json() as { id: string }).id;
+    const calls = stubNetwork("Sure.\n<!-- title: Another name -->");
+    await say(convId, { text: "Remind setters of callbacks" });
+    expect(String(askOf(calls).body!.context)).not.toContain(NAME_IT);
+    expect((await view(convId)).conversation.title).toBe("Callback reminders");
+  });
+});

@@ -674,6 +674,13 @@ export const shapeConversations = pgTable(
     caseIssueId: uuid("case_issue_id").references(() => issues.id, { onDelete: "cascade" }),
     /** A `sim-run` conversation: the run it is about, and the context it was opened with (read on every cold answer). */
     simRun: jsonb("sim_run").$type<ShapeSimRun>(),
+    /**
+     * Where the title came from (migration 0038): `default` (nothing named it
+     * yet), `first-line` (the first question, while Claude thinks), `claude`
+     * (named from its first answer), `given` (set at the start) or `person`
+     * (renamed; Claude never renames it again).
+     */
+    titleSource: text("title_source").$type<"default" | "first-line" | "claude" | "given" | "person">().notNull().default("given"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

@@ -7,7 +7,7 @@ import type { ShapeConversation, ShapeConversationSummary } from "../types.js";
 
 vi.mock("../api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api.js")>()),
-  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), del: vi.fn() },
+  api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), del: vi.fn() },
 }));
 const focusState = vi.hoisted(() => ({ project: "", setProject: (_id: string) => undefined as void }));
 vi.mock("../lib/filter.js", () => ({
@@ -122,6 +122,24 @@ describe("ShapePage", () => {
     renderAt("/investigate/c7");
     expect(await screen.findByText(/Started by Asha\. You can ask here too/)).toBeInTheDocument();
     expect(screen.getByText("Asha", { selector: ".shape-author" })).toBeInTheDocument();
+  });
+
+  it("renames a conversation from its heading", async () => {
+    vi.mocked(api.patch).mockResolvedValue({ title: "Booked before the lead agreed" });
+    renderAt("/shape/c1");
+    expect(await screen.findByRole("heading", { level: 1, name: "Day-wise calling panel" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Rename" }));
+    const input = screen.getByRole("textbox", { name: "Name" });
+    expect(input).toHaveValue("Day-wise calling panel");
+    await userEvent.clear(input);
+    await userEvent.type(input, "  Booked before the lead agreed {Enter}");
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/api/shape/c1", { title: "Booked before the lead agreed" }));
+    // Escape leaves the name as it was, and an unchanged name saves nothing.
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Name" })).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole("button", { name: "Rename" }));
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("textbox", { name: "Name" })).not.toBeInTheDocument();
+    expect(api.patch).toHaveBeenCalledTimes(1);
   });
 
   it("shows no planner line on a conversation not started from an item", async () => {
