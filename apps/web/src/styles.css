@@ -1971,3 +1971,10 @@ ol.run-events li > span { min-width: 0; }
 .personal-token-form input { width: 100%; max-width: 32rem; font-family: var(--font-mono); margin: 0.25rem 0 0.5rem; }
 .personal-token code { overflow-wrap: anywhere; }
 .token-needed, .token-wait { margin-bottom: 0.75rem; }
+.shape-title { display: flex; align-items: baseline; gap: 0.5rem; }
+.shape-title h1 { margin-right: 0; }
+.shape-rename { font-size: 1rem; opacity: 0.55; }
+.shape-rename:hover, .shape-rename:focus-visible { opacity: 1; }
+.shape-title-edit { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.4rem 0 0.6rem; }
+.shape-title-edit input { flex: 1 1 18rem; min-width: 0; font-size: 1.4rem; font-weight: 700; padding: 0.3rem 0.5rem; }
+.shape-title-edit .decision-failure { flex-basis: 100%; }

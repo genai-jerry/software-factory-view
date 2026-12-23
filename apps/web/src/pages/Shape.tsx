@@ -419,6 +419,81 @@ function ConversationList({ kind, onPick }: { kind: Kind; onPick?: () => void })
   );
 }
 
+/**
+ * The conversation's name, with a pencil to rename it. Claude names an
+ * unnamed one from its first answer; a name a person gives is kept.
+ */
+function ConversationTitle({ id, title }: { id: string; title: string }) {
+  const qc = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(title);
+  // Claude's name lands with an answer: the list beside the chat follows it.
+  const seen = useRef(title);
+  useEffect(() => {
+    if (seen.current !== title) void qc.invalidateQueries({ queryKey: ["shape", "list"] });
+    seen.current = title;
+  }, [title, qc]);
+  const rename = useMutation({
+    mutationFn: (next: string) => api.patch<{ title: string }>(`/api/shape/${id}`, { title: next }),
+    onSuccess: () => {
+      setEditing(false);
+      void qc.invalidateQueries({ queryKey: ["shape"] });
+    },
+  });
+  const save = () => {
+    const next = draft.replace(/\s+/g, " ").trim();
+    if (!next || next === title) setEditing(false);
+    else rename.mutate(next);
+  };
+  if (!editing) {
+    return (
+      <div className="shape-title">
+        <h1>{title}</h1>
+        <button
+          type="button"
+          className="link-button shape-rename"
+          aria-label="Rename"
+          title="Rename"
+          onClick={() => {
+            setDraft(title);
+            rename.reset();
+            setEditing(true);
+          }}
+        >
+          ✎
+        </button>
+      </div>
+    );
+  }
+  return (
+    <form
+      className="shape-title-edit"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save();
+      }}
+    >
+      <input
+        aria-label="Name"
+        value={draft}
+        maxLength={120}
+        autoFocus
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setEditing(false);
+        }}
+      />
+      <button type="submit" className="primary" disabled={rename.isPending}>
+        {rename.isPending ? "Saving…" : "Save"}
+      </button>
+      <button type="button" className="secondary" onClick={() => setEditing(false)}>
+        Cancel
+      </button>
+      {rename.isError && <p className="decision-failure">{failureText(rename.error)}</p>}
+    </form>
+  );
+}
+
 function Conversation({ id }: { id: string }) {
   const qc = useQueryClient();
   // Answers and the requirement are written in the background: while one is
@@ -622,7 +697,7 @@ function Conversation({ id }: { id: string }) {
           <p className="crumb">
             <Link to={copy.base}>{copy.crumb}</Link> › {conversation.title}
           </p>
-          <h1>{conversation.title}</h1>
+          <ConversationTitle id={id} title={conversation.title} />
           {simRun && (
             <p className="muted shape-planner-link">
               About{" "}

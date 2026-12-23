@@ -337,6 +337,32 @@ function firstLine(text: string): string {
   return line.length > 80 ? `${line.slice(0, 77)}…` : line;
 }
 
+/** The titles a conversation starts with when nothing names it. */
+const DEFAULT_TITLES = new Set(["New idea", "New investigation"]);
+/** A title Claude may still replace: nothing, or only the first question, named the conversation. */
+const UNNAMED: ReadonlyArray<"default" | "first-line"> = ["default", "first-line"];
+
+/**
+ * What an unnamed conversation's ask is told, in its context (not the
+ * instructions, which would end every resumable session): name it in a hidden
+ * last line, which Compass lifts out of the answer.
+ */
+export const NAME_IT =
+  "This conversation has no name yet. After your answer, on a line of its own at the very end, write `<!-- title: NAME -->` where NAME says in 3 to 8 plain words what this conversation is about, as you now understand it (for example `<!-- title: Appointments booked before the lead agreed -->`). No issue numbers, no quotes. Compass shows it as the conversation's title and removes the line from your answer.";
+
+const TITLE_LINE = /\n?[ \t]*<!--\s*title:\s*([\s\S]*?)\s*-->[ \t]*/gi;
+
+/** The answer without its title lines, and the last title it named (clipped), if any. */
+export function liftTitle(answer: string): { body: string; title: string | null } {
+  let title: string | null = null;
+  const body = answer.replace(TITLE_LINE, (_m, t: string) => {
+    const clean = t.replace(/\s+/g, " ").replace(/^["'`]+|["'`.]+$/g, "").trim();
+    if (clean) title = clean.length > 80 ? `${clean.slice(0, 77)}…` : clean;
+    return "";
+  });
+  return { body: body.trimEnd(), title };
+}
+
 function messageDto(m: Message) {
   const { text, mocks, diagrams, repoProposal, workProposal, testsProposal } =
     m.role === "assistant" ? splitMocks(m.body) : { text: m.body, mocks: [], diagrams: [], repoProposal: null, workProposal: null, testsProposal: null };
@@ -739,7 +765,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
       const row = (
         await db
           .insert(shapeConversations)
-          .values({ orgId, userId: ctx.userId, repoId: null, scope: "new", title: req.body.title?.trim() || "New idea" })
+          .values({ orgId, userId: ctx.userId, repoId: null, scope: "new", title: req.body.title?.trim() || "New idea", titleSource: req.body.title?.trim() ? "given" : "default" })
           .returning()
       )[0]!;
       return { id: row.id };
@@ -777,7 +803,17 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     const row = (
       await db
         .insert(shapeConversations)
-        .values({ orgId: repo.orgId, userId: ctx.userId, repoId: repo.id, scope, kind, title, epicIssueId: epic?.id ?? null, plannerItemId: item?.id ?? null })
+        .values({
+          orgId: repo.orgId,
+          userId: ctx.userId,
+          repoId: repo.id,
+          scope,
+          kind,
+          title,
+          titleSource: DEFAULT_TITLES.has(title) ? "default" : "given",
+          epicIssueId: epic?.id ?? null,
+          plannerItemId: item?.id ?? null,
+        })
         .returning()
     )[0]!;
     if (item) {
@@ -879,6 +915,19 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     const rows = await db.select({ id: users.id, name: users.name, login: users.login }).from(users).where(inArray(users.id, want));
     return new Map(rows.map((r) => [r.id, r.name || r.login]));
   }
+
+  /** Rename: anyone who may ask in it. A person's name is kept; Claude never renames it again. */
+  app.patch<{ Params: { id: string }; Body: { title?: string } }>("/api/shape/:id", async (req, reply) => {
+    const ctx = await requireAuth(deps, req, reply);
+    if (!ctx) return;
+    const conv = await own(ctx, req.params.id, reply);
+    if (!conv) return;
+    const title = (typeof req.body?.title === "string" ? req.body.title : "").replace(/\s+/g, " ").trim();
+    if (!title) return reply.code(400).send({ error: "give it a name" });
+    if (title.length > 120) return reply.code(400).send({ error: "keep the name under 120 characters" });
+    await db.update(shapeConversations).set({ title, titleSource: "person", updatedAt: new Date() }).where(eq(shapeConversations.id, conv.id));
+    return { title };
+  });
 
   app.delete<{ Params: { id: string } }>("/api/shape/:id", async (req, reply) => {
     const ctx = await requireAuth(deps, req, reply);
@@ -1010,7 +1059,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
       const investigating = conv.kind === "investigate";
       const simRun = conv.kind === "sim-run" ? conv.simRun : null;
       const testing = conv.kind === "tests" ? await testsContext(conv, asker) : null;
-      const header = simRun
+      const baseHeader = simRun
         ? `${where} This is a conversation about the failures of a simulated test run in ${simRun.runRepo}${simRun.groupCause ? `, starting from one cause: "${simRun.groupCause}"` : ""}. Your checkouts are each repository's staging branch where it exists.`
         : testing
         ? `${where} ${testing.header}`
@@ -1022,6 +1071,9 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         ? `${where} This is a Shape conversation about epic #${epic.number}, "${epic.title}" (${epic.state ?? "no state"}): the person is discussing work the factory has in progress. Your checkout is the epic's branch where it exists.`
         : `${where} This is a Shape conversation: the person is shaping an idea for this product. Your checkout is the latest default branch.`;
       const branch = testing ? testing.branch : simRun ? await stagingOf(conv.repoId) : branchOf(epic);
+      // An unnamed conversation is named by this answer (read now: the person may have just renamed it).
+      const naming = (await db.select({ s: shapeConversations.titleSource }).from(shapeConversations).where(eq(shapeConversations.id, conv.id)).limit(1))[0]?.s;
+      const header = UNNAMED.includes(naming as "default") ? `${baseHeader}\n\n${NAME_IT}` : baseHeader;
       // A session less than a day old is resumed: the model keeps what it
       // already read and the transcript is not sent again. Older than that,
       // or never opened, the message starts cold with the full grounding.
@@ -1091,12 +1143,21 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
       await db.update(shapeMessages).set({ status: "failed", error: got.error }).where(mine);
       return;
     }
+    const named = liftTitle(got.answer);
     const done = await db
       .update(shapeMessages)
-      .set({ body: got.answer, inputTokens: got.inputTokens, outputTokens: got.outputTokens, model: got.model || null, status: "done", error: null })
+      .set({ body: named.body, inputTokens: got.inputTokens, outputTokens: got.outputTokens, model: got.model || null, status: "done", error: null })
       .where(mine)
       .returning({ id: shapeMessages.id });
     if (done.length === 0) return;
+    // Claude's name for a conversation nothing else has named. Guarded in the
+    // update itself, so a rename made while it was thinking stands.
+    if (named.title) {
+      await db
+        .update(shapeConversations)
+        .set({ title: named.title, titleSource: "claude" })
+        .where(and(eq(shapeConversations.id, conversationId), inArray(shapeConversations.titleSource, [...UNNAMED])));
+    }
     // The session to resume next time: the one the orchestrator reports (new
     // on a cold start, the same when it resumed). One that resumed without
     // naming it keeps the stored one. An orchestrator that reports none — or
@@ -1182,8 +1243,13 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
       await db.insert(shapeMessages).values({ orgId: conv.orgId, conversationId: conv.id, role: "assistant", body: "", status: "pending" }).returning()
     )[0]!;
     const epic = await epicRef(conv.epicIssueId);
-    const title = earlier.length === 0 && conv.title === "New idea" && !epic && text ? firstLine(text) : conv.title;
-    await db.update(shapeConversations).set({ title, updatedAt: new Date() }).where(eq(shapeConversations.id, conv.id));
+    // Until Claude names it, an unnamed conversation shows its first question.
+    const placeholder = conv.titleSource === "default" && earlier.length === 0 && !epic && Boolean(text);
+    const title = placeholder ? firstLine(text) : conv.title;
+    await db
+      .update(shapeConversations)
+      .set({ title, ...(placeholder ? { titleSource: "first-line" as const } : {}), updatedAt: new Date() })
+      .where(eq(shapeConversations.id, conv.id));
     track(answer(conv, assistant.id, text, attachments, earlier, claudeToken, ctx), assistant.id);
     return accepted(reply, assistant.id, title);
   });
