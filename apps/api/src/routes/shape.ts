@@ -1180,6 +1180,12 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
       .where(and(eq(shapeMessages.status, "pending"), isNotNull(shapeMessages.askId)));
     let running = 0;
     for (const m of waiting) {
+      // Still being handed over: the id is on the message before the
+      // orchestrator has the ask, so its 404 now would not mean "lost".
+      if (answering.has(m.id)) {
+        running++;
+        continue;
+      }
       const got = await fetchAsk(deps.cfg, m.askId!);
       // Unreachable for now, or still writing: look again next round.
       if (!isAskState(got) || got.status === "running") {
