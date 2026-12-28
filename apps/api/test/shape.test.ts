@@ -12,7 +12,7 @@ import { buildApp } from "../src/app.js";
 import type { AppDeps } from "../src/context.js";
 import { savePersonalToken } from "../src/personal-token.js";
 import { askOwners, userAgentTokens } from "@console/db";
-import { NAME_IT, liftTitle, pendingAnswers, settlePendingAnswers, settleStale, splitMocks } from "../src/routes/shape.js";
+import { NAME_IT, liftTitle, pendingAnswers, settlePendingAnswers, settleStale, splitMocks, startAnswerCollector } from "../src/routes/shape.js";
 import { ASK_GONE } from "../src/orchestrator-dispatch.js";
 import { shapeConversations, shapeMessages } from "@console/db";
 
@@ -743,6 +743,31 @@ describe("Shape answers are background asks on the orchestrator", () => {
     expect(conv!.askSession).toContain("sess-9");
   });
 
+  it("says when a question waits for a free session, and stops saying so once its turn comes", async () => {
+    const orch = orchestrator();
+    const convId = await newConversation();
+    await send(convId, "Why do the dates reset?");
+    const askId = String(orch.submitted[0]!.id);
+    orch.asks.set(askId, { id: askId, status: "running", queued: true });
+    await settlePendingAnswers();
+    expect((await view(convId)).messages[1]).toMatchObject({ status: "pending", queued: true });
+
+    orch.asks.set(askId, { id: askId, status: "running", queued: false });
+    await settlePendingAnswers();
+    expect((await view(convId)).messages[1]).toMatchObject({ status: "pending", queued: false });
+
+    // An orchestrator that predates `queued` never claims a queue.
+    orch.asks.set(askId, { id: askId, status: "running" });
+    await settlePendingAnswers();
+    expect((await view(convId)).messages[1]).toMatchObject({ status: "pending", queued: false });
+
+    orch.asks.set(askId, { id: askId, status: "done", answer: "Never saved.", model: "m", usage: {} });
+    await settlePendingAnswers();
+    const done = (await view(convId)).messages[1];
+    expect(done).toMatchObject({ status: "done" });
+    expect(done).not.toHaveProperty("queued");
+  });
+
   it("says why when the orchestrator failed the ask, or has none by that id", async () => {
     const orch = orchestrator();
     const convId = await newConversation();
@@ -763,6 +788,44 @@ describe("Shape answers are background asks on the orchestrator", () => {
     await settlePendingAnswers();
     v = await view(convId);
     expect(v.messages[1]).toMatchObject({ status: "failed", error: ASK_GONE });
+  });
+
+  it("does not call a question lost while it is still being handed over", async () => {
+    const orch = orchestrator();
+    const network = globalThis.fetch;
+    let handOver!: () => void;
+    const held = new Promise<void>((r) => (handOver = r));
+    let arrived!: () => void;
+    const submitting = new Promise<void>((r) => (arrived = r));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (String(url) === `${ORCH}/asks`) {
+          arrived();
+          await held; // the orchestrator has not recorded the ask yet
+        }
+        return network(url, init);
+      }),
+    );
+    const convId = await newConversation();
+    const stop = startAnswerCollector(app, 5);
+    try {
+      const res = await app.inject({ method: "POST", url: `/api/shape/${convId}/messages`, headers: headers(jerryCookie), payload: { text: "Why do the dates reset?" } });
+      expect(res.statusCode).toBe(202);
+      await submitting;
+      await new Promise((r) => setTimeout(r, 100)); // many collection rounds
+      expect((await view(convId)).messages[1]).toMatchObject({ status: "pending", error: null });
+    } finally {
+      stop();
+      handOver();
+    }
+    while (pendingAnswers.size > 0) await Promise.all([...pendingAnswers]);
+
+    // Handed over: from here it is collected as usual.
+    const askId = String(orch.submitted[0]!.id);
+    orch.asks.set(askId, { id: askId, status: "done", answer: "The page never saves them.", model: "m", usage: { input_tokens: 1, output_tokens: 2 } });
+    await settlePendingAnswers();
+    expect((await view(convId)).messages[1]).toMatchObject({ status: "done", error: null });
   });
 
   it("answers while waiting when the orchestrator predates background asks", async () => {

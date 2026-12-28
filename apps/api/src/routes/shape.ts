@@ -89,6 +89,13 @@ export const pendingAnswers = new Set<Promise<void>>();
  */
 const answering = new Set<string>();
 
+/**
+ * Pending answers the orchestrator last reported as waiting for a session, so
+ * the page can say so instead of "Thinking…". Refreshed every collection
+ * round; memory is enough, as the next round of a new process fills it again.
+ */
+const queuedAnswers = new Set<string>();
+
 function track(work: Promise<void>, messageId?: string): void {
   if (messageId) answering.add(messageId);
   const p = work
@@ -903,6 +910,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
       },
       messages: messages.map((m) => ({
         ...messageDto(m),
+        ...(m.status === "pending" ? { queued: queuedAnswers.has(m.id) } : {}),
         // In a shared thread each question says who asked it; older ones were the owner's.
         ...(m.role === "user" ? { author: names.get(m.authorUserId ?? conv.userId) ?? "someone", mine: (m.authorUserId ?? conv.userId) === ctx.userId } : {}),
       })),
@@ -1180,7 +1188,18 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
       .where(and(eq(shapeMessages.status, "pending"), isNotNull(shapeMessages.askId)));
     let running = 0;
     for (const m of waiting) {
+      // Still being handed over: the id is on the message before the
+      // orchestrator has the ask, so its 404 now would not mean "lost".
+      if (answering.has(m.id)) {
+        running++;
+        continue;
+      }
       const got = await fetchAsk(deps.cfg, m.askId!);
+      // Not reached: keep what it last said.
+      if (isAskState(got)) {
+        if (got.status === "running" && got.queued) queuedAnswers.add(m.id);
+        else queuedAnswers.delete(m.id);
+      }
       // Unreachable for now, or still writing: look again next round.
       if (!isAskState(got) || got.status === "running") {
         running++;

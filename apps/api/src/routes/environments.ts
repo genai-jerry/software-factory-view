@@ -152,7 +152,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: AppDeps): 
 
     // Only this user's orgs' repos, by name.
     const epicRepoOf = (ref: string | null) => (ref ? ref.slice(0, ref.lastIndexOf("#")) : null);
-    const names = [...new Set(got.environments.flatMap((e) => [e.repo, epicRepoOf(e.epic)]).filter((n): n is string => Boolean(n)))];
+    // A question's session has no environment, so its repo is named only by the session.
+    const inSessions = [...(got.sessions?.in_use ?? []), ...(got.sessions?.waiting ?? [])].map((s) => s.repo);
+    const names = [...new Set([...got.environments.flatMap((e) => [e.repo, epicRepoOf(e.epic)]), ...inSessions].filter((n): n is string => Boolean(n)))];
     const repoRows = names.length
       ? await db
           .select({ id: repos.id, fullName: repos.fullName, stagingBranch: repos.stagingBranch })
@@ -360,10 +362,16 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: AppDeps): 
         [b.epic, ...b.tasks].map(lastUsed).sort().pop()!.localeCompare([a.epic, ...a.tasks].map(lastUsed).sort().pop()!),
     );
 
+    const keptFree = (s: { total: number; reserved_for_questions?: number; in_use: OrchestratorSession[] }) => {
+      const free = Math.max(0, s.total - s.in_use.length);
+      const builds = s.in_use.filter((x) => x.role !== "question").length;
+      const forBuilds = Math.max(0, s.total - (s.reserved_for_questions ?? 0) - builds);
+      return Math.max(0, free - forBuilds);
+    };
     const session = (s: OrchestratorSession) => ({
       runId: s.run_id,
       model: s.run_id ? (modelOf.get(s.run_id) ?? null) : null,
-      role: agentRoleLabel(s.role ?? undefined) ?? (s.role || "Factory"),
+      role: s.role === "question" ? "Question" : agentRoleLabel(s.role ?? undefined) ?? (s.role || "Factory"),
       title: s.repo ? titleOf(s.repo, s.issue) : null,
       staging: Boolean(s.environment?.endsWith("@staging")),
       since: orchestratorClock(s.since),
@@ -371,6 +379,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: AppDeps): 
     const mineSession = (s: OrchestratorSession) => Boolean(s.repo && repoId.get(s.repo));
     const sessions = got.sessions && {
       total: got.sessions.total,
+      // Of the free sessions, those a build may not take: builds leave some for people's questions.
+      keptForQuestions: keptFree(got.sessions),
       // Every session counts toward the total; only this org's are named.
       inUse: got.sessions.in_use.map((s) => (mineSession(s) ? session(s) : { runId: null, model: null, role: "Another team's run", title: null, staging: false, since: null })),
       waiting: got.sessions.waiting.filter(mineSession).map(session),
