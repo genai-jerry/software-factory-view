@@ -983,7 +983,9 @@ export function Message({
   if (m.role === "assistant" && m.status === "pending") {
     return (
       <div className="shape-msg assistant" aria-live="polite">
-        <div className="shape-bubble muted">{first ? "Thinking… the factory is reading the code. The first answer takes longer." : "Thinking…"}</div>
+        <div className="shape-bubble muted">{m.queued
+            ? "In the queue: waiting for a free Claude session. It starts by itself, so there is no need to ask again."
+            : first ? "Thinking… the factory is reading the code. The first answer takes longer." : "Thinking…"}</div>
       </div>
     );
   }

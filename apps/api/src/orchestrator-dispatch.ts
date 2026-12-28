@@ -367,7 +367,8 @@ export type AskAnswer = {
 
 /** Where a background ask stands (GET /asks/{id}). `gone`: the orchestrator has no such ask. */
 export type AskState =
-  | { status: "running" }
+  /** `queued`: still waiting for a free session; Claude has not started. Older orchestrators never say so. */
+  | { status: "running"; queued?: boolean }
   | { status: "done"; answer: AskAnswer }
   | { status: "failed"; error: OrchestratorProxyError }
   | { status: "gone" };
@@ -452,8 +453,8 @@ export async function submitAsk(cfg: ConsoleConfig, id: string, body: AskBody): 
 export async function fetchAsk(cfg: ConsoleConfig, id: string): Promise<AskState | OrchestratorProxyError> {
   const got = await orchestratorGet(cfg, `/asks/${encodeURIComponent(id)}`);
   if ("error" in got) return got.status === 404 ? { status: "gone" } : got;
-  const json = (got.body ?? {}) as AnswerJson & { status?: string; error?: string; error_status?: number };
-  if (json.status === "running") return { status: "running" };
+  const json = (got.body ?? {}) as AnswerJson & { status?: string; queued?: boolean; error?: string; error_status?: number };
+  if (json.status === "running") return { status: "running", queued: json.queued === true };
   if (json.status === "done" && json.answer) return { status: "done", answer: answerOf({ ...json, answer: json.answer }) };
   return {
     status: "failed",
@@ -581,7 +582,8 @@ export interface OrchestratorSession {
 }
 
 export interface OrchestratorEnvironments {
-  sessions: { total: number; in_use: OrchestratorSession[]; waiting: OrchestratorSession[] } | null;
+  /** `reserved_for_questions`: sessions builds leave free. Absent on an older orchestrator. */
+  sessions: { total: number; reserved_for_questions?: number; in_use: OrchestratorSession[]; waiting: OrchestratorSession[] } | null;
   environments: OrchestratorEnvironment[];
 }
 

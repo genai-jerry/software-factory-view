@@ -743,6 +743,31 @@ describe("Shape answers are background asks on the orchestrator", () => {
     expect(conv!.askSession).toContain("sess-9");
   });
 
+  it("says when a question waits for a free session, and stops saying so once its turn comes", async () => {
+    const orch = orchestrator();
+    const convId = await newConversation();
+    await send(convId, "Why do the dates reset?");
+    const askId = String(orch.submitted[0]!.id);
+    orch.asks.set(askId, { id: askId, status: "running", queued: true });
+    await settlePendingAnswers();
+    expect((await view(convId)).messages[1]).toMatchObject({ status: "pending", queued: true });
+
+    orch.asks.set(askId, { id: askId, status: "running", queued: false });
+    await settlePendingAnswers();
+    expect((await view(convId)).messages[1]).toMatchObject({ status: "pending", queued: false });
+
+    // An orchestrator that predates `queued` never claims a queue.
+    orch.asks.set(askId, { id: askId, status: "running" });
+    await settlePendingAnswers();
+    expect((await view(convId)).messages[1]).toMatchObject({ status: "pending", queued: false });
+
+    orch.asks.set(askId, { id: askId, status: "done", answer: "Never saved.", model: "m", usage: {} });
+    await settlePendingAnswers();
+    const done = (await view(convId)).messages[1];
+    expect(done).toMatchObject({ status: "done" });
+    expect(done).not.toHaveProperty("queued");
+  });
+
   it("says why when the orchestrator failed the ask, or has none by that id", async () => {
     const orch = orchestrator();
     const convId = await newConversation();

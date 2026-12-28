@@ -95,6 +95,13 @@ describe("EnvironmentsPage", () => {
     expect(meter).toHaveTextContent("1 waiting for a free session");
   });
 
+  it("marks the free session builds leave for people's questions", async () => {
+    show({ ...view, sessions: { ...view.sessions!, keptForQuestions: 1 } });
+    const meter = await screen.findByLabelText("2 of 4 Claude sessions in use");
+    expect(within(meter).getAllByText("free")).toHaveLength(1);
+    expect(within(meter).getByText("kept for questions")).toBeInTheDocument();
+  });
+
   it("says which model a run uses, in words", async () => {
     const withModel: EnvironmentsView = {
       ...view,

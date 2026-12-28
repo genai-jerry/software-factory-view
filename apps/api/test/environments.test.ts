@@ -284,6 +284,20 @@ describe("GET /api/environments", () => {
     expect(sessions.waiting).toEqual([expect.objectContaining({ role: "Implementer", title: "The panel" })]);
   });
 
+  it("says which free sessions builds leave for people's questions", async () => {
+    const s = (role: string) => ({ run_id: null, role, issue: null, repo: "acme/api", environment: null, since: null });
+    const ask = async (in_use: unknown[], reserved?: number) => {
+      stub({ sessions: { total: 4, reserved_for_questions: reserved, in_use, waiting: [] }, environments: [] });
+      return (await environments()).json().sessions;
+    };
+    expect((await ask([s("qa")], 1)).keptForQuestions).toBe(1); // two for builds, one kept
+    expect((await ask([s("qa"), s("qa"), s("qa")], 1)).keptForQuestions).toBe(1); // builds at their cap
+    const mixed = await ask([s("qa"), s("question"), s("question")], 1);
+    expect(mixed.keptForQuestions).toBe(0); // a build may still take the last one
+    expect(mixed.inUse[1]).toMatchObject({ role: "Question", title: null });
+    expect((await ask([s("qa")])).keptForQuestions).toBe(0); // an older orchestrator keeps none
+  });
+
   it("follows the repo focus, keeping a sibling-repo task with its epic", async () => {
     stub();
     const web = (await environments(`?repo=${id.webRepo}`)).json();

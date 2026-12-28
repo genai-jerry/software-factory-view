@@ -407,6 +407,22 @@ describe("ShapePage answers in the background", () => {
     expect(screen.getByLabelText("Your message")).toBeEnabled();
   }, 10_000);
 
+  it("says a question is in the queue until Claude starts on it", async () => {
+    let queued = true;
+    vi.mocked(api.get).mockImplementation(async (p: string) => {
+      if (p === "/api/shape") return { conversations: summaries };
+      if (p === "/api/work/targets") return targets;
+      if (p === "/api/shape/c1") return { ...conversation, messages: [...conversation.messages, { ...pendingReply, queued }] };
+      return {};
+    });
+    renderAt("/shape/c1");
+    expect(await screen.findByText(/In the queue: waiting for a free Claude session/)).toBeInTheDocument();
+    expect(screen.queryByText("Thinking…")).toBeNull();
+    queued = false;
+    expect(await screen.findByText("Thinking…", {}, { timeout: 6_000 })).toBeInTheDocument();
+    expect(screen.queryByText(/In the queue/)).toBeNull();
+  }, 10_000);
+
   it("shows why an answer failed and tries it again on request", async () => {
     const failed = { ...pendingReply, status: "failed" as const, error: "No model in the preference chain for 'ask' is accessible" };
     vi.mocked(api.get).mockImplementation(async (p: string) => {

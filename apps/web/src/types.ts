@@ -762,6 +762,8 @@ export interface ShapeMessage {
   mine?: boolean;
   /** An answer is written in the background: pending until it lands, failed with `error` when it did not. */
   status?: "pending" | "done" | "failed";
+  /** A pending answer that still waits for a free Claude session. */
+  queued?: boolean;
   error?: string | null;
   createdAt: string;
 }
@@ -882,7 +884,7 @@ export interface EnvSession {
 
 export interface EnvironmentsView {
   available: boolean;
-  sessions: { total: number; inUse: EnvSession[]; waiting: EnvSession[] } | null;
+  sessions: { total: number; /** Free sessions builds may not take. */ keptForQuestions?: number; inUse: EnvSession[]; waiting: EnvSession[] } | null;
   staging: EnvCard[];
   lanes: EnvLane[];
   other: EnvCard[];

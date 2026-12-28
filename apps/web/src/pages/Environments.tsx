@@ -345,7 +345,7 @@ function SessionMeter({ sessions }: { sessions: NonNullable<EnvironmentsView["se
       )}
       {Array.from({ length: free }, (_, i) => (
         <span key={`free-${i}`} className="env-slot">
-          free
+          {i >= free - (sessions.keptForQuestions ?? 0) ? "kept for questions" : "free"}
         </span>
       ))}
       {sessions.waiting.length > 0 && (
