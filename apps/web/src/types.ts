@@ -789,6 +789,8 @@ export interface ShapeConversation {
     specUpdatedAt: string | null;
     /** The requirement is written in the background. */
     specStatus?: "idle" | "pending" | "done" | "failed";
+    /** While pending: it still waits for a free Claude session. */
+    specQueued?: boolean;
     specError?: string | null;
     issueUrl: string | null;
     issueId: string | null;

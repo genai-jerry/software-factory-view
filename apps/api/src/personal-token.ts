@@ -132,8 +132,9 @@ export async function askAs(
   deps: AppDeps,
   asker: { userId: string; orgId: string | null; token: string },
   body: Omit<AskBody, "anthropicApiKey" | "claudeCodeOauthToken">,
+  opts: { onQueued?: (queued: boolean) => void } = {},
 ): Promise<AskAnswer | OrchestratorProxyError> {
   const id = randomUUID();
   await recordAskOwner(deps, id, asker.userId, asker.orgId);
-  return askOrchestrator(deps.cfg, { ...body, claudeCodeOauthToken: asker.token }, { id });
+  return askOrchestrator(deps.cfg, { ...body, claudeCodeOauthToken: asker.token }, { ...opts, id });
 }

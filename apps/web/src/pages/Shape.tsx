@@ -657,6 +657,7 @@ function Conversation({ id }: { id: string }) {
   const sendErr = (send.error ?? retry.error) as ApiError | null;
   const noClaude = sendErr?.status === 503;
   const specPending = conversation.specStatus === "pending";
+  const specQueued = specPending && conversation.specQueued === true;
   const composerBusy = send.isPending || answering;
   // Spanning the project until it becomes an epic, which lives in one repository.
   const acrossProject = conversation.scope === "project" && !conversation.epic;
@@ -673,7 +674,9 @@ function Conversation({ id }: { id: string }) {
   const nextStep: string | null =
     conversation.epic || !notWorkYet
       ? null // about an epic, or just opened: the banner below says where it went
-      : specPending
+      : specQueued
+        ? `the ${copy.specWord} is in the queue. It is written as soon as a Claude session is free, and opens beside the chat.`
+        : specPending
         ? `Compass is writing the ${copy.specWord} from this conversation. It takes a minute or two and opens beside the chat.`
         : cardWaiting
           ? "check Claude's proposal in the card under its last answer, and press its button. Replying “yes” in the chat does not do it."
@@ -750,7 +753,7 @@ function Conversation({ id }: { id: string }) {
             disabled={writeSpec.isPending || specPending || messages.length === 0}
             onClick={() => (conversation.spec && !showSpec ? setShowSpec(true) : writeSpec.mutate())}
           >
-            {specPending ? "Writing…" : conversation.spec ? (showSpec ? (fixPlan ? "Fix plan" : "Requirement") : copy.showSpec) : copy.writeSpec}
+            {specQueued ? "In the queue…" : specPending ? "Writing…" : conversation.spec ? (showSpec ? (fixPlan ? "Fix plan" : "Requirement") : copy.showSpec) : copy.writeSpec}
           </button>
           <button type="button" className="primary" disabled={!conversation.spec || inFactory} onClick={() => setOpening(true)}>
             Open as work
@@ -910,7 +913,9 @@ function Conversation({ id }: { id: string }) {
           <aside className="card shape-spec" aria-label="Requirement">
             <h2>Requirement</h2>
             <p className="muted" role="status">
-              Writing the requirement… the factory is reading the conversation. This takes a minute or two.
+              {specQueued
+                ? "In the queue: waiting for a free Claude session. It starts by itself, so there is no need to press the button again."
+                : "Writing the requirement… the factory is reading the conversation. This takes a minute or two."}
             </p>
           </aside>
         )}
@@ -1429,12 +1434,13 @@ function OpenAsWork({
         // The requirement is written in the background; wait for it (a few minutes at most).
         setPhase("writing");
         await api.post(`/api/shape/${id}/spec`);
-        const deadline = Date.now() + 10 * 60_000;
+        let deadline = Date.now() + 10 * 60_000;
         for (;;) {
           await new Promise((r) => setTimeout(r, SPEC_POLL_MS));
           const c = (await api.get<ShapeConversation>(`/api/shape/${id}`)).conversation;
           if (c.specStatus === "failed") throw new Error(c.specError ?? "Writing the requirement failed. Try again.");
           if (c.specStatus === "done" && c.spec) break;
+          if (c.specQueued) deadline = Date.now() + 10 * 60_000; // not started: the wait is not writing time
           if (Date.now() > deadline) throw new Error("Writing the requirement is taking too long. Open the requirement on this idea to check it, then Open as work.");
         }
       }

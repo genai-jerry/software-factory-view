@@ -502,19 +502,27 @@ const ASK_POLL_MS = [0, 500, 1_000, 2_000, 3_000];
  * handed over as a background ask and checked on until it is done, so no
  * request is held open while Claude reads; the error text is the reason to
  * show the asker. Callers that must outlive this process (Shape) use
- * submitAsk and fetchAsk themselves.
+ * submitAsk and fetchAsk themselves. With `onQueued` the caller hears whether
+ * the question still waits for a session, and that wait does not count
+ * against its time: only a caller that can say so should wait that long.
  */
-export async function askOrchestrator(cfg: ConsoleConfig, body: AskBody, opts: { id?: string } = {}): Promise<AskAnswer | OrchestratorProxyError> {
+export async function askOrchestrator(cfg: ConsoleConfig, body: AskBody, opts: { id?: string; onQueued?: (queued: boolean) => void } = {}): Promise<AskAnswer | OrchestratorProxyError> {
   // The caller may pick the id, having recorded who asks under it (askAs).
   const id = opts.id ?? randomUUID();
   const sent = await submitAsk(cfg, id, body);
   if ("legacy" in sent) return askAndHold(cfg, body);
   if ("error" in sent) return sent;
-  const deadline = Date.now() + ASK_BUDGET_MS[body.mode ?? "ask"];
+  const budget = ASK_BUDGET_MS[body.mode ?? "ask"];
+  let deadline = Date.now() + budget;
   for (let i = 0; Date.now() < deadline; i++) {
     await new Promise((r) => setTimeout(r, ASK_POLL_MS[Math.min(i, ASK_POLL_MS.length - 1)]));
     const got = await fetchAsk(cfg, id);
-    if (!isAskState(got) || got.status === "running") continue; // unreachable for a moment: check again
+    if (!isAskState(got)) continue; // unreachable for a moment: check again
+    if (got.status === "running") {
+      if (got.queued && opts.onQueued) deadline = Date.now() + budget;
+      opts.onQueued?.(got.queued === true);
+      continue;
+    }
     if (got.status === "done") return got.answer;
     if (got.status === "failed") return got.error;
     return { error: ASK_GONE, status: 502 };
