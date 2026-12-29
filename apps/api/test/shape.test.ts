@@ -13,7 +13,7 @@ import type { AppDeps } from "../src/context.js";
 import { savePersonalToken } from "../src/personal-token.js";
 import { askOwners, userAgentTokens } from "@console/db";
 import { NAME_IT, liftTitle, pendingAnswers, settlePendingAnswers, settleStale, splitMocks, startAnswerCollector } from "../src/routes/shape.js";
-import { ASK_GONE } from "../src/orchestrator-dispatch.js";
+import { ASK_GONE, askOrchestrator } from "../src/orchestrator-dispatch.js";
 import { shapeConversations, shapeMessages } from "@console/db";
 
 /**
@@ -767,6 +767,70 @@ describe("Shape answers are background asks on the orchestrator", () => {
     expect(done).toMatchObject({ status: "done" });
     expect(done).not.toHaveProperty("queued");
   });
+
+  it("says when the fix plan waits for a free session, and never calls it interrupted while it does", async () => {
+    const orch = orchestrator();
+    const convId = await newConversation();
+    await send(convId, "Why do the dates reset?");
+    const answerId = String(orch.submitted[0]!.id);
+    orch.asks.set(answerId, { id: answerId, status: "done", answer: "Never saved.", model: "m", usage: {} });
+    await settlePendingAnswers();
+
+    const res = await app.inject({ method: "POST", url: `/api/shape/${convId}/spec`, headers: headers(jerryCookie), payload: {} });
+    expect(res.statusCode).toBe(202);
+    await vi.waitFor(() => expect(orch.submitted).toHaveLength(2));
+    const specId = String(orch.submitted[1]!.id);
+    const conversation = async () => (await view(convId)).conversation;
+    try {
+      orch.asks.set(specId, { id: specId, status: "running", queued: true });
+      await vi.waitFor(async () => expect(await conversation()).toMatchObject({ specStatus: "pending", specQueued: true }), { timeout: 5_000 });
+
+      // Twenty minutes in the queue: still waiting, not lost.
+      await deps.dbh.db.update(shapeConversations).set({ updatedAt: new Date(Date.now() - 20 * 60_000) }).where(eq(shapeConversations.id, convId));
+      expect(await conversation()).toMatchObject({ specStatus: "pending", specQueued: true });
+
+      orch.asks.set(specId, { id: specId, status: "running", queued: false });
+      await vi.waitFor(async () => expect(await conversation()).toMatchObject({ specStatus: "pending", specQueued: false }), { timeout: 5_000 });
+    } finally {
+      orch.asks.set(specId, { id: specId, status: "done", answer: "## Fix\nSave the dates.", model: "m", usage: {} });
+    }
+    await vi.waitFor(async () => expect(await conversation()).toMatchObject({ specStatus: "done", spec: "## Fix\nSave the dates." }), { timeout: 5_000 });
+    expect(await conversation()).not.toHaveProperty("specQueued");
+  }, 20_000);
+
+  it("does not count time in the queue against a question whose caller shows it", async () => {
+    const orch = orchestrator();
+    const now = Date.now.bind(Date);
+    let skew = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + skew);
+    const body = { question: "q", context: "", mode: "ask" as const };
+    const queue = async (id: string) => {
+      await vi.waitFor(() => expect(orch.asks.has(id)).toBe(true));
+      orch.asks.set(id, { id, status: "running", queued: true });
+    };
+    try {
+      // Five minutes pass at each look, past the six a question may take.
+      let looks = 0;
+      const shown = askOrchestrator(deps.cfg, body, {
+        id: "shown",
+        onQueued: () => {
+          skew += 5 * 60_000;
+          if (++looks === 3) orch.asks.set("shown", { id: "shown", status: "done", answer: "Here.", model: "m", usage: {} });
+        },
+      });
+      await queue("shown");
+      expect(await shown).toMatchObject({ ok: true, answer: "Here." });
+
+      // A caller that shows nothing gives up in its usual time.
+      const silent = askOrchestrator(deps.cfg, body, { id: "silent" });
+      await queue("silent");
+      await new Promise((r) => setTimeout(r, 100));
+      skew += 7 * 60_000;
+      expect(await silent).toMatchObject({ status: 504 });
+    } finally {
+      clock.mockRestore();
+    }
+  }, 20_000);
 
   it("says why when the orchestrator failed the ask, or has none by that id", async () => {
     const orch = orchestrator();

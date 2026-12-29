@@ -467,6 +467,31 @@ describe("ShapePage answers in the background", () => {
   }, 10_000);
 });
 
+describe("ShapePage while the requirement is in the queue", () => {
+  it("says it waits for a free session, then that it is being written", async () => {
+    let state: { specStatus: "idle" | "pending"; specQueued?: boolean } = { specStatus: "idle" };
+    vi.mocked(api.get).mockImplementation(async (p: string) => {
+      if (p === "/api/shape") return { conversations: summaries };
+      if (p === "/api/work/targets") return targets;
+      if (p === "/api/shape/c1") return { ...conversation, conversation: { ...conversation.conversation, ...state } };
+      return {};
+    });
+    vi.mocked(api.post).mockImplementation(async () => {
+      state = { specStatus: "pending", specQueued: true };
+      return { specStatus: "pending" };
+    });
+    renderAt("/shape/c1");
+    await screen.findByText("Here is the page with the panel.");
+    await userEvent.click(screen.getByRole("button", { name: "Write the requirement" }));
+    expect(await screen.findByText(/In the queue: waiting for a free Claude session/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "In the queue…" })).toBeDisabled();
+    expect(screen.queryByText(/Writing the requirement…/)).toBeNull();
+    state = { specStatus: "pending", specQueued: false };
+    expect(await screen.findByText(/Writing the requirement…/, {}, { timeout: 6_000 })).toBeInTheDocument();
+    expect(screen.queryByText(/In the queue/)).toBeNull();
+  }, 10_000);
+});
+
 describe("ShapePage for a new product", () => {
   it("offers something new, and starts it with no repository", async () => {
     vi.mocked(api.post).mockResolvedValue({ id: "c9" });

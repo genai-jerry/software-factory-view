@@ -96,6 +96,13 @@ const answering = new Set<string>();
  */
 const queuedAnswers = new Set<string>();
 
+/**
+ * The conversations whose requirement (or fix plan) this process is writing,
+ * and whether that still waits for a session. One named here is not lost,
+ * however long it has waited.
+ */
+const writingSpecs = new Map<string, { queued: boolean }>();
+
 function track(work: Promise<void>, messageId?: string): void {
   if (messageId) answering.add(messageId);
   const p = work
@@ -171,6 +178,7 @@ export async function settleStale(db: Db, conversationId?: string): Promise<void
       and(
         eq(shapeConversations.specStatus, "pending"),
         lt(shapeConversations.updatedAt, cutoff),
+        ...(writingSpecs.size > 0 ? [notInArray(shapeConversations.id, [...writingSpecs.keys()])] : []),
         ...(conversationId ? [eq(shapeConversations.id, conversationId)] : []),
       ),
     );
@@ -892,6 +900,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         spec: conv.spec,
         specUpdatedAt: conv.specUpdatedAt,
         specStatus: conv.specStatus,
+        ...(conv.specStatus === "pending" ? { specQueued: writingSpecs.get(conv.id)?.queued ?? false } : {}),
         specError: conv.specError,
         issueUrl: conv.issueUrl,
         issueId: conv.issueId,
@@ -1300,6 +1309,8 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
 
   /** Write the requirement in the background; the conversation's specStatus says how it went. */
   async function writeSpec(conv: Owned, messages: Message[], claudeToken: string, userId: string): Promise<void> {
+    const writing = { queued: false };
+    writingSpecs.set(conv.id, writing);
     try {
       const recentMocks = messages
         .filter((m) => m.role === "assistant")
@@ -1340,7 +1351,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         // The same workspace, so the checkout is reused; a fresh session,
         // because the spec is a different instruction with the full context.
         conversation: conv.id,
-      });
+      }, { onQueued: (queued) => (writing.queued = queued) });
       if (!("ok" in got)) {
         await db.update(shapeConversations).set({ specStatus: "failed", specError: got.error }).where(eq(shapeConversations.id, conv.id));
         return;
@@ -1356,6 +1367,8 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         .set({ specStatus: "failed", specError: (err as Error).message || "Writing the requirement failed." })
         .where(eq(shapeConversations.id, conv.id))
         .catch(() => undefined);
+    } finally {
+      writingSpecs.delete(conv.id);
     }
   }
 
