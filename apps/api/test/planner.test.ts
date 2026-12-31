@@ -574,6 +574,34 @@ describe("adding an item", () => {
   });
 });
 
+describe("the next planner number (epic #252, design D4)", () => {
+  const add = async (title: string, area: string, sess = "s-anna") => {
+    const res = await app.inject({ method: "POST", url: "/api/planner", headers: headers(sess), payload: { title, kind: "idea", area } });
+    expect(res.statusCode).toBe(201);
+    return (res.json() as { item: Row }).item;
+  };
+
+  it("takes the next number after the highest whole number in the area, skipping numbers that are not whole", async () => {
+    const d = deps.dbh.db;
+    await d.insert(plannerItems).values([
+      { orgId: id.acme!, area: "Numbered", title: "Sheet row 97", kind: "bug", priority: "high", status: "closed", reportedBy: "Learnathon", reportedOn: "2026-12-26", sheetNumber: "97" },
+      { orgId: id.acme!, area: "Numbered", title: "Sheet row 9", kind: "bug", priority: "high", status: "new", reportedBy: "Learnathon", reportedOn: "2026-12-01", sheetNumber: "9" },
+      { orgId: id.acme!, area: "Numbered", title: "Sheet row 120a", kind: "bug", priority: "low", status: "new", reportedBy: "Learnathon", reportedOn: "2026-12-02", sheetNumber: "120a" },
+      // Another organisation's higher number in an area of the same name is never read.
+      { orgId: id.globex!, area: "Numbered", title: "Globex row 500", kind: "bug", priority: "low", status: "new", reportedBy: "Gus", reportedOn: "2026-12-02", sheetNumber: "500" },
+    ]);
+    const first = await add("Typed into the grid", "Numbered");
+    expect(first).toMatchObject({ sheetNumber: "98", kind: "idea", priority: "medium", status: "new", area: "Numbered", reportedBy: "Anna Member" });
+    expect((await add("And another", "Numbered", "s-ben")).sheetNumber).toBe("99");
+  });
+
+  it("counts each area on its own and starts an empty area at 1", async () => {
+    expect((await add("First of its area", "Fresh area")).sheetNumber).toBe("1");
+    expect((await add("Second of its area", "Fresh area")).sheetNumber).toBe("2");
+    expect((await add("Numbered still counts on", "Numbered")).sheetNumber).toBe("100");
+  });
+});
+
 describe("editing an item", () => {
   it("lets a member edit an item another member reported", async () => {
     const added = await app.inject({ method: "POST", url: "/api/planner", headers: headers("s-anna"), payload: { title: "Anna's idea", kind: "idea", area: "Main" } });

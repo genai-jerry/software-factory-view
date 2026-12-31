@@ -54,6 +54,16 @@ import type { PlannerItem, PlannerKind, PlannerListPage, PlannerPriority, Planne
  * the title as a link into the panel. The server checks the same rule, so a
  * hidden control is never the only guard. The No and Comments cells open the
  * side panel at /planner/:id for everyone.
+ *
+ * Entry rows (epic #252, Task 7; design "Task 7", D9): a writer gets a blank
+ * row above the header and one below the last row. A title typed into either
+ * and Enter creates an item (Kind Idea; the server sets Medium, New, the
+ * reporter, today and the next number) in the open tab's area, "" on All. The
+ * new row stays where it was typed, held in this component's state and left
+ * out of the fetched rows, until the tab, a filter, the term or the page
+ * changes, or the page reloads. Esc and an empty Enter create nothing. A
+ * refused create keeps the typed text and shows why. Viewers get neither row;
+ * the CSS hides both under 1024px (D10).
  */
 
 /** The grid's columns, in the sheet's order. */
@@ -71,10 +81,16 @@ const COLUMN_FILTER: Partial<Record<(typeof PLANNER_COLUMNS)[number], HeaderFilt
 /** How long the search box waits after the last key before it changes the address (design "Task 5"). */
 export const SEARCH_DEBOUNCE_MS = 300;
 
+/** The placeholder both entry rows show (design "Task 7"). */
+export const ENTRY_PLACEHOLDER = "Type a new issue and press Enter";
+
+type Pinned = { listKey: string; top: PlannerRow[]; bottom: PlannerRow[] };
+
 export function PlannerGrid({
   data,
   filters,
   search,
+  listKey,
   onArea,
   onPage,
   onFilters,
@@ -84,6 +100,8 @@ export function PlannerGrid({
   filters: PlannerFilters;
   /** The address's query string with its "?", kept on links into the panel. */
   search: string;
+  /** The list request this page shows; when it changes, rows typed into the entry rows join the sorted list (D9). */
+  listKey: string;
   onArea: (tab: PlannerTab) => void;
   onPage: (page: number) => void;
   /** A filter or the term changed; the page writes the address and goes to page 1. */
@@ -93,6 +111,41 @@ export function PlannerGrid({
   const chosen = selectedTab(tabs, filters.area);
   const [open, setOpen] = useState<{ key: HeaderFilterKey; column: string; at: DOMRect | null } | null>(null);
   const filtering = anyFilter(filters);
+  const roleOf = (orgId: string) => data.orgs.find((o) => o.id === orgId)?.role;
+  // The organisation an entry row adds to: the first one this person may write in.
+  const entryOrg = data.orgs.find((o) => canWritePlanner(o.role))?.id ?? null;
+  // The open tab's area; All is no area (spec "New row takes the open area tab").
+  const entryArea = chosen ? (chosen.area ?? "") : (filters.area ?? "");
+  const [pinnedState, setPinned] = useState<Pinned>({ listKey, top: [], bottom: [] });
+  // Rows typed for another tab, filter or page are no longer pinned (D9).
+  const pinned = pinnedState.listKey === listKey ? pinnedState : { listKey, top: [], bottom: [] };
+  // Forget them too, so coming back to this tab later shows the sorted list.
+  useEffect(() => setPinned((p) => (p.listKey === listKey ? p : { listKey, top: [], bottom: [] })), [listKey]);
+  const pinnedIds = new Set([...pinned.top, ...pinned.bottom].map((r) => r.id));
+  const fetched = data.rows.filter((r) => !pinnedIds.has(r.id));
+  function pin(where: "top" | "bottom", row: PlannerRow) {
+    setPinned((p) => {
+      const cur = p.listKey === listKey ? p : { listKey, top: [], bottom: [] };
+      // The newest typed row sits nearest its entry row.
+      return where === "top" ? { ...cur, top: [row, ...cur.top] } : { ...cur, bottom: [...cur.bottom, row] };
+    });
+  }
+  function updatePinned(saved: PlannerItem) {
+    const merge = (rows: PlannerRow[]) => rows.map((r) => (r.id === saved.id ? { ...r, ...saved, commentLines: r.commentLines, latestComment: r.latestComment } : r));
+    setPinned((p) => ({ ...p, top: merge(p.top), bottom: merge(p.bottom) }));
+  }
+  const rowOf = (row: PlannerRow, pinnedRow: boolean) => (
+    <GridRow
+      key={row.id}
+      row={row}
+      search={search}
+      writer={canWritePlanner(roleOf(row.orgId))}
+      pinned={pinnedRow}
+      onSaved={pinnedRow ? updatePinned : undefined}
+    />
+  );
+  const entry = (where: "top" | "bottom") =>
+    entryOrg ? <EntryRow where={where} orgId={entryOrg} area={entryArea} onCreated={(row) => pin(where, row)} /> : null;
   const empty = filtering
     ? "No items match these filters."
     : data.total === 0
@@ -128,6 +181,7 @@ export function PlannerGrid({
       <div className="planner-grid-wrap scroll-x">
         <table className="planner-grid">
           <thead>
+            {entry("top")}
             <tr>
               {PLANNER_COLUMNS.map((c) => {
                 const key = COLUMN_FILTER[c];
@@ -149,18 +203,19 @@ export function PlannerGrid({
             </tr>
           </thead>
           <tbody>
-            {data.rows.length === 0 ? (
+            {pinned.top.map((row) => rowOf(row, true))}
+            {fetched.length === 0 && pinnedIds.size === 0 ? (
               <tr>
                 <td colSpan={PLANNER_COLUMNS.length} className="planner-empty muted">
                   {empty}
                 </td>
               </tr>
             ) : (
-              data.rows.map((row) => (
-                <GridRow key={row.id} row={row} search={search} writer={canWritePlanner(data.orgs.find((o) => o.id === row.orgId)?.role)} />
-              ))
+              fetched.map((row) => rowOf(row, false))
             )}
+            {pinned.bottom.map((row) => rowOf(row, true))}
           </tbody>
+          {entryOrg && <tfoot>{entry("bottom")}</tfoot>}
         </table>
       </div>
       {open && (
@@ -424,14 +479,86 @@ function storeSaved(qc: QueryClient, saved: PlannerItem) {
 /** What a cell edit sends: a field through PATCH, or a status through the status route. */
 type CellChange = { title: string } | { kind: PlannerKind } | { priority: PlannerPriority } | { status: PlannerStatus };
 
-function useCellSave(row: PlannerRow) {
+function useCellSave(row: PlannerRow, onSaved?: (item: PlannerItem) => void) {
   const qc = useQueryClient();
   const path = `/api/planner/${encodeURIComponent(row.id)}`;
   return useMutation({
     mutationFn: (change: CellChange) =>
       "status" in change ? api.post<{ item: PlannerItem }>(`${path}/status`, change) : api.patch<{ item: PlannerItem }>(path, change),
-    onSuccess: (r) => storeSaved(qc, r.item),
+    onSuccess: (r) => {
+      storeSaved(qc, r.item);
+      onSaved?.(r.item);
+    },
   });
+}
+
+/**
+ * A blank entry row (spec "Entry rows at the top and the bottom"). Enter with a
+ * title creates the item; Esc and an empty Enter clear the row and send
+ * nothing. While the create is in flight the field is read-only, so a second
+ * Enter cannot add the item twice. A refused create keeps the text.
+ */
+function EntryRow({
+  where,
+  orgId,
+  area,
+  onCreated,
+}: {
+  where: "top" | "bottom";
+  orgId: string;
+  area: string;
+  onCreated: (row: PlannerRow) => void;
+}) {
+  const qc = useQueryClient();
+  const [text, setText] = useState("");
+  const create = useMutation({
+    mutationFn: (title: string) => api.post<{ item: PlannerItem }>("/api/planner", { orgId, title, kind: "idea", area }),
+    onSuccess: (r) => {
+      onCreated({ ...r.item, commentLines: 0, latestComment: null });
+      setText("");
+      // The tab counts and the total include the new item.
+      void qc.invalidateQueries({ queryKey: ["planner"] });
+    },
+  });
+  function onKey(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      create.reset();
+      setText("");
+      return;
+    }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (create.isPending) return;
+    const title = text.trim();
+    if (title === "") {
+      create.reset();
+      setText("");
+      return;
+    }
+    create.mutate(title);
+  }
+  return (
+    <tr className={`planner-entry planner-entry-${where}`}>
+      <td className="planner-no" />
+      <td className="planner-issue" colSpan={PLANNER_COLUMNS.length - 1}>
+        <input
+          className="planner-cell-input planner-entry-input"
+          aria-label={where === "top" ? "New issue at the top" : "New issue at the bottom"}
+          placeholder={ENTRY_PLACEHOLDER}
+          value={text}
+          maxLength={500}
+          readOnly={create.isPending}
+          onChange={(e) => {
+            if (create.isError) create.reset();
+            setText(e.target.value);
+          }}
+          onKeyDown={onKey}
+        />
+        <CellError message={create.error ? errorText(create.error) : null} />
+      </td>
+    </tr>
+  );
 }
 
 function CellError({ message }: { message: string | null }) {
@@ -448,8 +575,8 @@ function CellError({ message }: { message: string | null }) {
  * required", "Cancel an edit"). Leaving the field without Enter cancels, so a
  * click elsewhere never saves by surprise.
  */
-function TitleCell({ row }: { row: PlannerRow }) {
-  const save = useCellSave(row);
+function TitleCell({ row, onSaved }: { row: PlannerRow; onSaved?: (item: PlannerItem) => void }) {
+  const save = useCellSave(row, onSaved);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(row.title);
   const [missing, setMissing] = useState(false);
@@ -520,14 +647,16 @@ function PickerCell<C extends string>({
   value,
   options,
   change,
+  onSaved,
 }: {
   row: PlannerRow;
   label: string;
   value: C;
   options: ReadonlyArray<{ code: C; label: string }>;
   change: (code: C) => CellChange;
+  onSaved?: (item: PlannerItem) => void;
 }) {
-  const save = useCellSave(row);
+  const save = useCellSave(row, onSaved);
   const [pending, setPending] = useState<C | null>(null);
   return (
     <>
@@ -554,11 +683,24 @@ function PickerCell<C extends string>({
   );
 }
 
-function GridRow({ row, search, writer }: { row: PlannerRow; search: string; writer: boolean }) {
+function GridRow({
+  row,
+  search,
+  writer,
+  pinned = false,
+  onSaved,
+}: {
+  row: PlannerRow;
+  search: string;
+  writer: boolean;
+  /** A row just typed into an entry row, held where it was typed (D9). */
+  pinned?: boolean;
+  onSaved?: (item: PlannerItem) => void;
+}) {
   const to = `/planner/${row.id}${search}`;
   const comment = commentCellText(row);
   return (
-    <tr className={`planner-status-${row.status}`}>
+    <tr className={`planner-status-${row.status}${pinned ? " planner-row-new" : ""}`}>
       <td className="planner-no">
         {row.sheetNumber ? (
           <Link to={to} aria-label={`Open number ${row.sheetNumber}`}>
@@ -571,10 +713,10 @@ function GridRow({ row, search, writer }: { row: PlannerRow; search: string; wri
           </Link>
         ) : null}
       </td>
-      <td className="planner-issue">{writer ? <TitleCell row={row} /> : <Link to={to}>{row.title}</Link>}</td>
+      <td className="planner-issue">{writer ? <TitleCell row={row} onSaved={onSaved} /> : <Link to={to}>{row.title}</Link>}</td>
       <td>
         {writer ? (
-          <PickerCell row={row} label="Kind" value={row.kind} options={PLANNER_KINDS} change={(kind) => ({ kind })} />
+          <PickerCell row={row} label="Kind" value={row.kind} options={PLANNER_KINDS} change={(kind) => ({ kind })} onSaved={onSaved} />
         ) : (
           PLANNER_KIND_LABEL[row.kind]
         )}
@@ -583,14 +725,14 @@ function GridRow({ row, search, writer }: { row: PlannerRow; search: string; wri
       <td className="planner-date">{formatReportedOn(row.reportedOn)}</td>
       <td>
         {writer ? (
-          <PickerCell row={row} label="Priority" value={row.priority} options={PLANNER_PRIORITIES} change={(priority) => ({ priority })} />
+          <PickerCell row={row} label="Priority" value={row.priority} options={PLANNER_PRIORITIES} change={(priority) => ({ priority })} onSaved={onSaved} />
         ) : (
           <span className={`planner-priority planner-priority-${row.priority}`}>{PLANNER_PRIORITY_LABEL[row.priority]}</span>
         )}
       </td>
       <td>
         {writer ? (
-          <PickerCell row={row} label="Status" value={row.status} options={PLANNER_STATUSES} change={(status) => ({ status })} />
+          <PickerCell row={row} label="Status" value={row.status} options={PLANNER_STATUSES} change={(status) => ({ status })} onSaved={onSaved} />
         ) : (
           plannerStatusLabel(row.status)
         )}

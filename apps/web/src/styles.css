@@ -1874,6 +1874,14 @@ a.chip-link:hover { text-decoration: underline; }
 .planner-range label { display: flex; flex-direction: column; gap: 0.2rem; }
 .planner-popover-actions { display: flex; justify-content: space-between; gap: 0.5rem; margin-top: 0.6rem; }
 .planner-grid .planner-empty { white-space: normal; padding: 0.8rem 0.6rem; }
+/* Entry rows (epic #252, Task 7): a blank row above the header and below the last row; desktop only (design D10). */
+.planner-grid .planner-entry td { background: var(--bg); border-bottom: 1px solid var(--border); }
+.planner-grid .planner-entry-input { border: 1px dashed var(--border); background: transparent; color: inherit; padding: 0.25rem 0.4rem; }
+.planner-grid tfoot .planner-entry td { border-bottom: none; border-top: 1px solid var(--border); }
+.planner-grid .planner-row-new { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+@media (max-width: 1023px) {
+  .planner-grid .planner-entry { display: none; }
+}
 .planner-comments a { display: flex; gap: 0.4rem; min-width: 0; text-decoration: none; }
 .planner-comment-text { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .planner-comment-more { color: var(--text-dim); flex: none; }

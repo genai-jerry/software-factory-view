@@ -111,7 +111,7 @@ export function PlannerPage() {
       )}
       {list.isLoading && <p className="muted">Loading…</p>}
       {data && (
-        <PlannerGrid data={data} filters={filters} search={search} onArea={chooseArea} onPage={choosePage} onFilters={changeFilters} />
+        <PlannerGrid data={data} filters={filters} search={search} listKey={path} onArea={chooseArea} onPage={choosePage} onFilters={changeFilters} />
       )}
 
       {id && <PlannerItemSheet id={id} areas={areas} onClose={() => navigate(`/planner${search}`)} />}
