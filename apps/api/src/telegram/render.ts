@@ -93,7 +93,7 @@ export function renderDecision(w: WorkItem, nid: string, origin: string): { html
       break;
     }
     case "ship":
-      lines.push("<b>Ship to production</b>", "You need to: decide whether this goes live for customers now.", "• It is on staging and every check passed.", "• Shipping merges the promotion pull requests. That stays in Compass.");
+      lines.push("<b>Ship to production</b>", "You need to: decide whether this goes live for customers now.", `• ${w.card.noStaging ? "It is built and every task passed its checks. This repository has no staging." : "It is on staging and every check passed."}`, "• Shipping merges the promotion pull requests. That stays in Compass.");
       kb.push([{ text: "Discuss", callback_data: `ds:${nid}` }]);
       break;
     case "run":

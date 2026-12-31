@@ -42,6 +42,8 @@ export interface BoardCard {
   tasks: TaskRollup;
   /** Gate GS already approved, while the epic still sits at it (the factory is finishing the release). */
   releaseApprovedBy?: string | null;
+  /** The repo has no integration branch: its releases go straight to production. */
+  noStaging?: boolean;
 }
 
 /** An epic's system test cases (FACTORY.md §4b), counted apart from its code

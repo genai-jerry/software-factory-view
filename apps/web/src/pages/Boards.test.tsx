@@ -117,6 +117,15 @@ describe("ReleaseBoard at production", () => {
     expect(within(history).queryByText(/\[bot\]/)).toBeNull();
   });
 
+  it("does not claim a staging the repository does not have", async () => {
+    const data = epic({ state: "factory:in-staging" });
+    renderIn(<ReleaseBoard data={{ ...data, repo: { ...data.repo, noStaging: true } }} />);
+    expect(await screen.findByRole("button", { name: "Ship to production" })).toBeInTheDocument();
+    expect(screen.getByText("This repository has no staging, so it goes straight to production.")).toBeInTheDocument();
+    expect(screen.queryByText(/On staging/)).toBeNull();
+    expect(screen.getByText("A hold leaves it unreleased; nothing is lost.")).toBeInTheDocument();
+  });
+
   it("stops at the first refusal and says what was merged", async () => {
     vi.mocked(api.post).mockResolvedValueOnce({ ok: true }).mockRejectedValueOnce(new ApiError(409, "GitHub declined the merge: not mergeable"));
     renderIn(<ReleaseBoard data={epic({ state: "factory:in-staging" })} />);

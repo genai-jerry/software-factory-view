@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
 import { CredentialStore, encryptSecret, loadConfig } from "@console/core";
-import { estates, gateAssignments, memberships, orgs, projects, pullRequests, repos, sessions, users } from "@console/db";
+import { estates, gateAssignments, issues, memberships, orgs, projects, pullRequests, repos, sessions, users } from "@console/db";
 import { PGlite } from "@electric-sql/pglite";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
@@ -64,6 +64,8 @@ beforeEach(async () => {
   id.project = project.id;
   id.api = api.id;
   id.estate = estate.id;
+  id.other = other.id;
+  id.org = org.id;
   const assign = (repoId: string, gate: string, login: string) =>
     db.insert(gateAssignments).values({ estateId: estate.id, repoId, gate, login });
   await assign(api.id, "release", "jerry");
@@ -125,6 +127,71 @@ describe("merging to production or staging from Compass", () => {
   it("leaves a merge onto an epic branch alone", async () => {
     github(null);
     expect((await merge(id.toEpic!, member)).statusCode).toBe(200);
+  });
+});
+
+describe("the release train of an epic at the production gate", () => {
+  const issue = async (repoId: string, number: number, more: Partial<typeof issues.$inferInsert> = {}) =>
+    (
+      await deps.dbh.db
+        .insert(issues)
+        .values({ orgId: id.org!, repoId, ghNodeId: `i-${repoId}-${number}`, number, title: `Epic ${number}`, state: "open", kind: "epic", factoryState: "factory:in-staging", labels: ["factory:in-staging"], ghUpdatedAt: new Date(), ...more })
+        .returning()
+    )[0]!;
+  const pull = (repoId: string, number: number, title: string, headRef: string, more: Partial<typeof pullRequests.$inferInsert> = {}) =>
+    deps.dbh.db
+      .insert(pullRequests)
+      .values({ orgId: id.org!, repoId, number, title, headRef, baseRef: "main", kind: "other", state: "open", ghNodeId: `pr-${repoId}-${number}`, ghUpdatedAt: new Date(), ...more })
+      .returning();
+  const train = async (epicId: string) => {
+    const res = await app.inject({ method: "GET", url: `/api/epics/${epicId}/gate`, headers: { cookie: admin } });
+    expect(res.statusCode).toBe(200);
+    return (res.json().releasePrs as Array<{ number: number; kind: string }>).map((p) => [p.number, p.kind]);
+  };
+
+  beforeEach(async () => {
+    await deps.dbh.db.delete(pullRequests);
+  });
+
+  it("finds the epic branch's promotion in a repo with no staging, whatever kind it was stored as", async () => {
+    const epic = await issue(id.api!, 252);
+    await issue(id.api!, 261, { kind: "task", parentIssueId: epic.id });
+    await pull(id.api!, 272, "release(252): promote factory/epic-252 to main", "factory/epic-252");
+    await pull(id.api!, 238, "release(178): the last task", "factory/189-ci", { kind: "task", issueNumber: 189 });
+    await pull(id.api!, 264, "Something unrelated", "feat/other");
+    await pull(id.api!, 273, "feat(252): a late fix", "factory/261-fix", { kind: "task", issueNumber: 261 });
+    expect(await train(epic.id)).toEqual([[272, "promotion"], [273, "task"]]);
+  });
+
+  it("never lists another epic's promotion, in this repo or another", async () => {
+    await deps.dbh.db.update(repos).set({ stagingBranch: "staging" });
+    const epic = await issue(id.api!, 34);
+    await issue(id.other!, 7, { kind: "task", parentIssueId: epic.id });
+    await pull(id.api!, 110, "release(35): promote staging to main", "staging", { kind: "promotion" });
+    await pull(id.other!, 38, "release(34): promote staging to main", "staging", { kind: "promotion" });
+    expect(await train(epic.id)).toEqual([[38, "promotion"]]);
+    // The other repo has an epic 34 of its own: that promotion is its.
+    const namesake = await issue(id.other!, 34);
+    expect(await train(epic.id)).toEqual([]);
+    expect(await train(namesake.id)).toEqual([[38, "promotion"]]);
+  });
+
+  it("does not reach a repo that holds none of the epic's tasks", async () => {
+    await deps.dbh.db.update(repos).set({ stagingBranch: "staging" }).where(eq(repos.id, id.other!));
+    const epic = await issue(id.api!, 252);
+    await pull(id.other!, 40, "Promote staging", "staging", { kind: "promotion" });
+    expect(await train(epic.id)).toEqual([]);
+  });
+
+  it("merges an epic branch with a merge commit, not a squash", async () => {
+    const pr = (await pull(id.api!, 272, "release(252): promote factory/epic-252 to main", "factory/epic-252"))[0]!;
+    let sent: Record<string, unknown> = {};
+    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(JSON.stringify({ sha: "abc", merged: true }));
+    });
+    expect((await merge(pr.id, admin)).statusCode).toBe(200);
+    expect(sent.merge_method).toBe("merge");
   });
 });
 

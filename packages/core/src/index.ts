@@ -1,6 +1,7 @@
 export * from "./factory.js";
 export * from "./markers.js";
 export * from "./derive.js";
+export * from "./promotion.js";
 export * from "./phases.js";
 export * from "./start-gate.js";
 export * from "./next-step.js";

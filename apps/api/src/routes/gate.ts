@@ -1,4 +1,5 @@
 import { loadReleaseMeta } from "../release-meta.js";
+import { loadReleaseTrain } from "../release-train.js";
 import {
   APPROVED_BODY,
   BUG_VERIFIED_STATE,
@@ -12,6 +13,7 @@ import {
   TEST_PASSED_STATE,
   TEST_SKIPPED_STATE,
   decryptSecret,
+  isPromotionPull,
   caseExecution,
   caseFix,
   latestSimulatedSummary,
@@ -84,19 +86,7 @@ export function registerGateRoutes(app: FastifyInstance, deps: AppDeps): void {
       : [];
 
     // G3: the release train — promotion PRs plus open task PRs for this epic's tasks.
-    const releasePrs =
-      gateInfo.gate === "release"
-        ? await db
-            .select()
-            .from(pullRequests)
-            .where(
-              and(
-                eq(pullRequests.orgId, epic.orgId),
-                eq(pullRequests.state, "open"),
-                inArray(pullRequests.kind, ["promotion", "task"]),
-              ),
-            )
-        : [];
+    const releasePrs = gateInfo.gate === "release" ? await loadReleaseTrain(deps, epic, repo) : [];
 
     // Artifacts under review, rendered at both refs.
     const change = (await db.select().from(changes).where(eq(changes.epicIssueId, epic.id)).limit(1))[0];
@@ -349,7 +339,7 @@ export function registerGateRoutes(app: FastifyInstance, deps: AppDeps): void {
     const gh = userClient(deps, ctx);
     try {
       const result = await gh.mergePull(owner, name, pr.pr.number, {
-        method: pr.pr.kind === "promotion" ? "merge" : "squash",
+        method: pr.pr.kind === "promotion" || (repoRow && isPromotionPull(pr.pr, repoRow)) ? "merge" : "squash",
       });
       await db.insert(auditLog).values({
         orgId: pr.pr.orgId,
