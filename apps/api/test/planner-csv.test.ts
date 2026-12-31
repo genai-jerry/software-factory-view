@@ -140,4 +140,65 @@ describe("readSheet", () => {
     if (!res.ok) throw new Error(res.error);
     expect(res.rows[0]!.reportedBy).toBe("Sheet import");
   });
+
+  it("an I No file keeps its numbers and says nothing in the summary", () => {
+    const res = readSheet(parseCsv(SHEET), opts);
+    if (!res.ok) throw new Error(res.error);
+    expect(res.rows.map((r) => r.sheetNumber)).toEqual(["20", "21", "24"]);
+    expect(res.summary).toEqual([]);
+  });
+});
+
+/**
+ * The team's sheet as it is today (openspec 252-planner-spreadsheet-grid,
+ * Task 3; image 1 on the epic): `Sl No`, a Next Steps column, and Done beside
+ * Closed. Scenarios: Done rows, Sl No header, Next Steps column.
+ */
+describe("readSheet, the sheet of image 1", () => {
+  const TODAY_SHEET = [
+    "Sl No,Reported Issue,Next Steps,Reported By,Reported Date,Priority,Status,Comments",
+    "78,Zoho Calendar Integration,Implement,Learnathon,14-Dec-2026,High,Done,",
+    '82,"WhatsApp msg - ""No reply msg"" is not being sent",Implement,Learnathon,15-Dec-2026,High,Closed,"15-Dec: Seems like a bug in our system."',
+    "92,The dates display in AI Calling/List/Leads from dates reverts to last 7 days' dates,Implement,Learnathon,23-Dec-2026,Medium,Done,23-Dec: dates chosen change",
+    "97,WA follow up not working,Implement,Learnathon,26-Dec-2026,High,Closed,28-Dec: see investigate",
+  ].join("\r\n");
+
+  it("reads Sl No as the sheet number, Done as Closed, and ignores Next Steps", () => {
+    const res = readSheet(parseCsv(TODAY_SHEET), opts);
+    if (!res.ok) throw new Error(res.error);
+    expect(res.skipped).toEqual([]);
+    // Done adds no per-row note, and Next Steps adds no warning.
+    expect(res.notes).toEqual([]);
+    expect(res.rows.map((r) => [r.sheetNumber, r.status, r.reportedOn, r.priority, r.reportedBy])).toEqual([
+      ["78", "closed", "2026-12-14", "high", "Learnathon"],
+      ["82", "closed", "2026-12-15", "high", "Learnathon"],
+      ["92", "closed", "2026-12-23", "medium", "Learnathon"],
+      ["97", "closed", "2026-12-26", "high", "Learnathon"],
+    ]);
+    expect(res.rows[1]!.title).toBe('WhatsApp msg - "No reply msg" is not being sent');
+    // Next Steps ("Implement") is stored nowhere: not in the title, not in the log.
+    for (const r of res.rows) {
+      expect(r.title).not.toBe("Implement");
+      expect(r.comments).not.toContain("Implement");
+    }
+    expect(res.summary).toEqual(['2 rows with status "Done" were read as Closed']);
+  });
+
+  it("reads Done in any spelling and says one Done row in the singular", () => {
+    const csv = 'Sl No,Reported Issue,Reported Date,Status\n1,A,1-Dec-2026, done \n2,B,1-Dec-2026,DONE\n3,C,1-Dec-2026,New';
+    const res = readSheet(parseCsv(csv), opts);
+    if (!res.ok) throw new Error(res.error);
+    expect(res.rows.map((r) => r.status)).toEqual(["closed", "closed", "new"]);
+    expect(res.summary).toEqual(['2 rows with status "Done" were read as Closed']);
+    const one = readSheet(parseCsv("Reported Issue,Reported Date,Status\nA,1-Dec-2026,Done"), opts);
+    if (!one.ok) throw new Error(one.error);
+    expect(one.summary).toEqual(['1 row with status "Done" was read as Closed']);
+  });
+
+  it("takes the first number column when a file has both I No and Sl No", () => {
+    const res = readSheet(parseCsv("Sl No,I No,Reported Issue,Reported Date,Status\n5,9,A,1-Dec-2026,New"), opts);
+    if (!res.ok) throw new Error(res.error);
+    expect(res.rows[0]!.sheetNumber).toBe("5");
+    expect(normaliseName("Sl No")).toBe("slno");
+  });
 });

@@ -1,9 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PlannerComment, PlannerItem, PlannerList } from "../types.js";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PlannerComment, PlannerItem, PlannerListPage, PlannerRow } from "../types.js";
 
 vi.mock("../api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api.js")>()),
@@ -11,17 +11,19 @@ vi.mock("../api.js", async (importOriginal) => ({
 }));
 const { api, ApiError } = await import("../api.js");
 const { PlannerPage } = await import("./Planner.js");
-const { formatReportedOn } = await import("../lib/planner.js");
+const { commentCellText, formatReportedOn, plannerTabs, selectedTab } = await import("../lib/planner.js");
 
 /**
- * Planner page (epic #210, task 4). Pinned: the list is grouped by project and
- * then area with each item's title, kind, reported by, reported date, priority
- * and status; closed items are hidden until the status filter asks for them;
- * the sort controls ask the API for the chosen order.
+ * Planner page as a grid (epic #252, Task 4). Pinned: one table in the sheet's
+ * column order; area tabs with their counts, All only when there is more than
+ * one tab, the chosen tab in the address; page controls with the page in the
+ * address; the Comments cell for a person's comment, an imported one and none;
+ * the No, Reported issue and Comments cells open the side panel; a viewer gets
+ * the same grid with no write control.
  *
- * Task 5 adds the writing controls: hidden from a viewer, shown to a member
- * (without Delete) and to an admin (with Delete). An empty title or an empty
- * comment never reaches the API; a status change shows its log line.
+ * The side panel (epic #210, task 5) keeps its writing controls: hidden from a
+ * viewer, shown to a member (without Delete) and to an admin (with Delete). An
+ * empty comment never reaches the API; a status change shows its log line.
  */
 
 function item(over: Partial<PlannerItem>): PlannerItem {
@@ -52,18 +54,70 @@ const query = item({ id: "i2", title: "Which leads count as booked?", kind: "que
 const loose = item({ id: "i3", title: "Dark theme for the leads page", kind: "idea", priority: "medium", projectId: null, projectName: null, area: "" });
 const closed = item({ id: "i4", title: "Discrepancy in call status marking", status: "closed", reportedBy: "Internal" });
 
-function listFor(status: string, role = "member"): PlannerList {
+/**
+ * The page the API answers (epic #252, Task 1): no status = every status but
+ * Closed; `area` absent = every area, "" = No area. The area counts follow
+ * every filter but the area (design D3).
+ */
+function listFor(statuses: string[], role = "member", area: string | null = null): PlannerListPage {
   const all = [open, query, loose, closed];
-  const shown = all.filter((i) => (status === "open" ? i.status !== "closed" : status === "all" ? true : i.status === status));
-  const groups: PlannerList["groups"] = [];
-  for (const i of shown) {
-    let g = groups.find((x) => x.projectId === i.projectId);
-    if (!g) groups.push((g = { projectId: i.projectId, projectName: i.projectName, areas: [] }));
-    let a = g.areas.find((x) => x.area === i.area);
-    if (!a) g.areas.push((a = { area: i.area, items: [] }));
-    a.items.push(i);
-  }
-  return { orgs: [{ id: "o1", role }], groups };
+  const byStatus = all.filter((i) => (statuses.length === 0 ? i.status !== "closed" : statuses.includes(i.status)));
+  const shown = area === null ? byStatus : byStatus.filter((i) => i.area === area);
+  const rows: PlannerRow[] = shown.map((i) => ({ ...i, commentLines: 0, latestComment: null }));
+  const names = [...new Set(all.map((i) => i.area))].sort((a, b) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b)));
+  const areas = names.map((a) => ({ area: a, count: byStatus.filter((i) => i.area === a).length }));
+  return { orgs: [{ id: "o1", role }], rows, total: rows.length, page: 1, pageSize: 50, areas, reporters: [] };
+}
+
+function areaOf(url: URL): string | null {
+  return url.searchParams.has("area") ? url.searchParams.get("area") : null;
+}
+
+function row(over: Partial<PlannerRow>): PlannerRow {
+  return { ...item({}), commentLines: 0, latestComment: null, ...over };
+}
+
+/** Serves one list page whatever is asked, and records nothing else. */
+function serveList(page: Partial<PlannerListPage>) {
+  vi.mocked(api.get).mockImplementation(async (path: string) => {
+    const url = new URL(path, "http://x");
+    if (url.pathname === "/api/planner") return { ...listFor([], role), ...page };
+    if (url.pathname === "/api/planner/i1") return { item: open, comments: [], role };
+    return {};
+  });
+}
+
+/** Where the router is: a probe route prints the address. */
+function Where() {
+  const loc = useLocation();
+  return <output aria-label="address">{loc.pathname + loc.search}</output>;
+}
+
+function grid(): HTMLElement {
+  return screen.getByRole("table");
+}
+
+/** The visible text of a cell: a picker shows its chosen option (Task 6), an error under it is left out. */
+function cellText(c: HTMLElement): string {
+  const select = c.querySelector("select");
+  if (select) return select.selectedOptions[0]?.textContent ?? "";
+  const clone = c.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll("[role=alert]").forEach((e) => e.remove());
+  return clone.textContent ?? "";
+}
+
+/** The visible text of each body row's cells. */
+function bodyRows(): string[][] {
+  const [, body] = within(grid()).getAllByRole("rowgroup");
+  return within(body!).getAllByRole("row").map((r) => within(r).getAllByRole("cell").map(cellText));
+}
+
+/** The body row whose Reported issue cell shows this title. */
+function rowOf(title: string): HTMLElement {
+  const [, body] = within(grid()).getAllByRole("rowgroup");
+  const found = within(body!).getAllByRole("row").find((r) => cellText(within(r).getAllByRole("cell")[1]!) === title);
+  if (!found) throw new Error(`no row ${title}`);
+  return found;
 }
 
 let role = "member";
@@ -76,7 +130,7 @@ beforeEach(() => {
   vi.mocked(api.del).mockReset();
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     const url = new URL(path, "http://x");
-    if (url.pathname === "/api/planner") return listFor(url.searchParams.get("status") ?? "open", role);
+    if (url.pathname === "/api/planner") return listFor(url.searchParams.getAll("status"), role, areaOf(url));
     if (url.pathname === "/api/planner/i1") return { item: open, comments: [], role };
     if (url.pathname === "/api/work/targets") return { targets: [{ id: "r1", fullName: "acme/beacon-api", projectId: "p1", projectName: "Beacon", factoryEnabled: true }] };
     return {};
@@ -92,48 +146,211 @@ function renderAt(path: string) {
           <Route path="/planner" element={<PlannerPage />} />
           <Route path="/planner/:id" element={<PlannerPage />} />
         </Routes>
+        <Where />
       </MemoryRouter>
     </QueryClientProvider>,
   );
 }
 
 describe("Planner page", () => {
-  it("lists the items grouped by project then area, with every column the spec names", async () => {
+  it("shows one grid in the sheet's column order, newest reported first, Closed hidden", async () => {
     renderAt("/planner");
-    const beacon = await screen.findByRole("region", { name: "Beacon" });
-    expect(within(beacon).getByRole("heading", { level: 3, name: "Main" })).toBeInTheDocument();
-    expect(within(beacon).getByRole("heading", { level: 3, name: "Queries" })).toBeInTheDocument();
-    const row = within(beacon).getByRole("link", { name: /Not Interested prospect being called/ });
-    expect(row).toHaveTextContent("Bug");
-    expect(row).toHaveTextContent("High");
-    expect(row).toHaveTextContent("New");
-    expect(row).toHaveTextContent("Uability");
-    expect(row).toHaveTextContent("16 Nov 2026");
-    expect(within(beacon).getByRole("link", { name: /Which leads count as booked/ })).toHaveTextContent("In progress");
-
-    const none = screen.getByRole("region", { name: "No project" });
-    expect(within(none).getByRole("heading", { level: 3, name: "No area" })).toBeInTheDocument();
-    expect(within(none).getByText("Dark theme for the leads page")).toBeInTheDocument();
-  });
-
-  it("hides closed items by default and shows them when the filter picks Closed", async () => {
-    renderAt("/planner");
-    await screen.findByText("Not Interested prospect being called");
+    await screen.findByRole("table");
+    const heads = within(grid()).getAllByRole("columnheader").map((h) => h.textContent);
+    expect(heads).toEqual(["No", "Reported issue", "Kind", "Reported by", "Reported", "Priority", "Status", "Comments"]);
+    expect(vi.mocked(api.get)).toHaveBeenCalledWith("/api/planner?page=1");
+    const rows = bodyRows();
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toEqual(["21", "Not Interested prospect being called", "Bug", "Uability", "16 Nov 2026", "High", "New", ""]);
+    expect(rows.map((r) => r[1])).toContain("Which leads count as booked?");
     expect(screen.queryByText("Discrepancy in call status marking")).not.toBeInTheDocument();
-    expect(vi.mocked(api.get)).toHaveBeenCalledWith("/api/planner?status=open&sort=priority");
-
-    await userEvent.selectOptions(screen.getByLabelText("Status filter"), "closed");
-    expect(await screen.findByText("Discrepancy in call status marking")).toBeInTheDocument();
-    expect(screen.queryByText("Not Interested prospect being called")).not.toBeInTheDocument();
-    expect(vi.mocked(api.get)).toHaveBeenCalledWith("/api/planner?status=closed&sort=priority");
+    // The grouped list, the status select, the sort tabs and Add item are gone (image 2).
+    expect(screen.queryByLabelText("Status filter")).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "Reported date" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add item" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Beacon" })).not.toBeInTheDocument();
   });
 
-  it("asks the API for the chosen sort", async () => {
+  it("draws All and one tab per area with open counts, and keeps the chosen tab in the address", async () => {
     renderAt("/planner");
-    await screen.findByText("Not Interested prospect being called");
-    await userEvent.click(screen.getByRole("tab", { name: "Reported date" }));
-    expect(vi.mocked(api.get)).toHaveBeenCalledWith("/api/planner?status=open&sort=reported");
-    expect(screen.getByRole("tab", { name: "Reported date" })).toHaveAttribute("aria-selected", "true");
+    await screen.findByRole("table");
+    const tabs = within(screen.getByRole("tablist", { name: "Areas" })).getAllByRole("tab").map((t) => t.textContent);
+    // Closed items are not counted; No area comes last.
+    expect(tabs).toEqual(["All · 3", "Main · 1", "Queries · 1", "No area · 1"]);
+    expect(screen.getByRole("tab", { name: "All · 3" })).toHaveAttribute("aria-selected", "true");
+
+    await userEvent.click(screen.getByRole("tab", { name: "Queries · 1" }));
+    await waitFor(() => expect(bodyRows().map((r) => r[1])).toEqual(["Which leads count as booked?"]));
+    expect(screen.getByLabelText("address")).toHaveTextContent("/planner?area=Queries");
+    expect(vi.mocked(api.get)).toHaveBeenCalledWith("/api/planner?page=1&area=Queries");
+    expect(screen.getByRole("tab", { name: "Queries · 1" })).toHaveAttribute("aria-selected", "true");
+
+    await userEvent.click(screen.getByRole("tab", { name: "No area · 1" }));
+    await waitFor(() => expect(bodyRows().map((r) => r[1])).toEqual(["Dark theme for the leads page"]));
+    expect(vi.mocked(api.get)).toHaveBeenCalledWith("/api/planner?page=1&area=");
+
+    await userEvent.click(screen.getByRole("tab", { name: "All · 3" }));
+    await waitFor(() => expect(bodyRows()).toHaveLength(3));
+    expect(screen.getByLabelText("address")).toHaveTextContent(/^\/planner$/);
+  });
+
+  it("opens the tab the address names", async () => {
+    renderAt("/planner?area=Main");
+    await screen.findByRole("table");
+    expect(screen.getByRole("tab", { name: "Main · 1" })).toHaveAttribute("aria-selected", "true");
+    expect(bodyRows().map((r) => r[1])).toEqual(["Not Interested prospect being called"]);
+  });
+
+  it("has no All tab when the organisation uses one area", async () => {
+    serveList({ areas: [{ area: "Main", count: 2 }] });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    const tabs = within(screen.getByRole("tablist", { name: "Areas" })).getAllByRole("tab");
+    expect(tabs.map((t) => t.textContent)).toEqual(["Main · 2"]);
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("shows the page controls under the grid and keeps the page in the address", async () => {
+    const asked: string[] = [];
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname !== "/api/planner") return {};
+      asked.push(path);
+      const p = Number(url.searchParams.get("page"));
+      const rows = Array.from({ length: p < 3 ? 50 : 20 }, (_, i) => row({ id: `r${p}-${i}`, title: `Item ${(p - 1) * 50 + i + 1}`, sheetNumber: null }));
+      return { ...listFor([], role), rows, total: 120, page: p, areas: [{ area: "Main", count: 120 }] };
+    });
+    renderAt("/planner");
+    await screen.findByText("Item 1");
+    expect(bodyRows()).toHaveLength(50);
+    const pager = screen.getByRole("navigation", { name: "Planner pages" });
+    expect(pager).toHaveTextContent("Page 1 of 3");
+    expect(within(pager).getByRole("button", { name: "‹ Previous" })).toBeDisabled();
+
+    await userEvent.click(within(pager).getByRole("button", { name: "Next ›" }));
+    expect(await screen.findByText("Item 51")).toBeInTheDocument();
+    expect(screen.getByLabelText("address")).toHaveTextContent("/planner?page=2");
+    expect(asked).toContain("/api/planner?page=2");
+    expect(screen.getByRole("navigation", { name: "Planner pages" })).toHaveTextContent("Page 2 of 3");
+
+    // A new tab goes back to page 1.
+    await userEvent.click(screen.getByRole("tab", { name: "Main · 120" }));
+    expect(await screen.findByText("Item 1")).toBeInTheDocument();
+    expect(screen.getByLabelText("address")).toHaveTextContent("/planner?area=Main");
+  });
+
+  it("steps back to the last page when the address asks for a page past it", async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname !== "/api/planner") return {};
+      const p = Number(url.searchParams.get("page"));
+      const rows = p === 2 ? [row({ id: "last", title: "On the last page" })] : p > 2 ? [] : Array.from({ length: 50 }, (_, i) => row({ id: `x${i}`, title: `X${i}` }));
+      return { ...listFor([], role), rows, total: 51, page: p };
+    });
+    renderAt("/planner?page=7");
+    expect(await screen.findByText("On the last page")).toBeInTheDocument();
+    expect(screen.getByLabelText("address")).toHaveTextContent("/planner?page=2");
+  });
+
+  it("shows the newest comment in the Comments cell: a person's with its date, an imported one alone, and +N", async () => {
+    serveList({
+      rows: [
+        row({ id: "i1", title: "Person comments", commentLines: 3, latestComment: { body: "Seen again on the 18th", author: "Ravi", authorKind: "person", createdAt: "2026-11-18T09:00:00Z" } }),
+        row({ id: "i2", title: "Imported comment", commentLines: 1, latestComment: { body: "15-Dec: Seems like a bug in our system.", author: "Sheet import", authorKind: "import", createdAt: "2026-12-30T00:00:00Z" } }),
+        row({ id: "i3", title: "No comment" }),
+      ],
+    });
+    renderAt("/planner");
+    await screen.findByText("Person comments");
+    const [person, imported, none] = bodyRows();
+    expect(person![7]).toBe("18 Nov 2026 — Seen again on the 18th+2");
+    expect(imported![7]).toBe("15-Dec: Seems like a bug in our system.");
+    expect(none![7]).toBe("");
+  });
+
+  it("opens the side panel from the Comments cell or the No cell, keeping the tab", async () => {
+    serveList({
+      rows: [row({ id: "i1", commentLines: 1, latestComment: { body: "Check the CRM", author: "Ravi", authorKind: "person", createdAt: "2026-11-18T09:00:00Z" } })],
+    });
+    renderAt("/planner?area=Main");
+    await screen.findByRole("table");
+    const comment = screen.getByRole("link", { name: /Check the CRM/ });
+    expect(comment).toHaveAttribute("href", "/planner/i1?area=Main");
+    expect(screen.getByRole("link", { name: "Open number 21" })).toHaveAttribute("href", "/planner/i1?area=Main");
+    await userEvent.click(comment);
+    const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
+    expect(within(sheet).getByLabelText("Comment")).toBeInTheDocument();
+    await userEvent.click(within(sheet).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.getByLabelText("address")).toHaveTextContent("/planner?area=Main"));
+  });
+
+  it("shows the added comment as the cell's latest line after it is sent in the panel", async () => {
+    let latest: PlannerRow["latestComment"] = null;
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname === "/api/planner") return { ...listFor([], role), rows: [row({ id: "i1", commentLines: latest ? 1 : 0, latestComment: latest })] };
+      if (url.pathname === "/api/planner/i1") return { item: open, comments: [], role };
+      return {};
+    });
+    vi.mocked(api.post).mockImplementation(async (_p: string, body: unknown) => {
+      latest = { body: (body as { body: string }).body, author: "Ravi", authorKind: "person", createdAt: "2026-12-31T08:00:00Z" };
+      return { comment: {} };
+    });
+    renderAt("/planner/i1");
+    const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
+    await userEvent.type(await within(sheet).findByLabelText("Comment"), "Called the lead back");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Add comment" }));
+    await waitFor(() => expect(bodyRows()[0]![7]).toBe("31 Dec 2026 — Called the lead back"));
+  });
+
+  it("lists an item under its new area's tab after the panel moves it", async () => {
+    let moved = false;
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname === "/api/planner") {
+        const l = listFor([], role, areaOf(url));
+        if (moved) {
+          const usability = url.searchParams.get("area") === "Usability";
+          l.rows = usability ? [row({ id: "i1", area: "Usability" })] : l.rows.filter((r) => r.id !== "i1");
+          l.areas = [{ area: "Main", count: 0 }, { area: "Queries", count: 1 }, { area: "Usability", count: 1 }, { area: "", count: 1 }];
+        }
+        return l;
+      }
+      if (url.pathname === "/api/planner/i1") return { item: moved ? { ...open, area: "Usability" } : open, comments: [], role };
+      return { targets: [] };
+    });
+    vi.mocked(api.patch).mockImplementation(async () => {
+      moved = true;
+      return { item: { ...open, area: "Usability" } };
+    });
+    renderAt("/planner/i1?area=Main");
+    const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
+    await userEvent.click(await within(sheet).findByRole("button", { name: "Edit" }));
+    const areaBox = within(sheet).getByLabelText("Area");
+    await userEvent.clear(areaBox);
+    await userEvent.type(areaBox, "Usability");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Save" }));
+    expect(api.patch).toHaveBeenCalledWith("/api/planner/i1", expect.objectContaining({ area: "Usability" }));
+    await waitFor(() => expect(screen.queryByRole("cell", { name: "Not Interested prospect being called" })).not.toBeInTheDocument());
+    await userEvent.click(within(sheet).getByRole("button", { name: "Close" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "Usability · 1" }));
+    await waitFor(() => expect(bodyRows().map((r) => r[1])).toEqual(["Not Interested prospect being called"]));
+  });
+
+  it("gives a viewer the same grid with no write control", async () => {
+    role = "viewer";
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(bodyRows()).toHaveLength(3);
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Import from sheet" })).not.toBeInTheDocument();
+  });
+
+  it("says when a tab has no open items", async () => {
+    serveList({ rows: [], total: 0 });
+    renderAt("/planner");
+    expect(await screen.findByText(/No open items here/)).toBeInTheDocument();
   });
 
   it("shows a viewer no write controls, on the list or the item", async () => {
@@ -149,7 +366,7 @@ describe("Planner page", () => {
     expect(screen.queryByLabelText("Item status")).not.toBeInTheDocument();
   });
 
-  it("gives a member add, edit, comment and status, but no Delete", async () => {
+  it("gives a member edit, comment and status in the panel, but no Delete", async () => {
     renderAt("/planner/i1");
     const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
     expect(await within(sheet).findByRole("button", { name: "Edit" })).toBeInTheDocument();
@@ -159,44 +376,6 @@ describe("Planner page", () => {
     expect(statuses.sort()).toEqual(["closed", "in_progress", "needs_confirmation", "new", "shaping"]);
     expect(within(sheet).getByLabelText("Comment")).toBeInTheDocument();
     expect(within(sheet).queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add item" })).toBeInTheDocument();
-  });
-
-  it("adds a bug, and says the title is required without calling the API", async () => {
-    vi.mocked(api.post).mockResolvedValue({ item: open });
-    renderAt("/planner");
-    await screen.findByText("Not Interested prospect being called");
-    await userEvent.click(screen.getByRole("button", { name: "Add item" }));
-    const sheet = await screen.findByRole("dialog", { name: "Add item" });
-
-    await userEvent.click(within(sheet).getByRole("button", { name: "Add item" }));
-    expect(within(sheet).getByRole("alert")).toHaveTextContent("The title is required.");
-    expect(api.post).not.toHaveBeenCalled();
-
-    await userEvent.type(within(sheet).getByLabelText("Title"), "  Call back time is ignored ");
-    await userEvent.selectOptions(within(sheet).getByLabelText("Kind"), "bug");
-    await userEvent.selectOptions(within(sheet).getByLabelText("Priority"), "high");
-    await userEvent.type(within(sheet).getByLabelText("Area"), "Main");
-    await userEvent.click(within(sheet).getByRole("button", { name: "Add item" }));
-    expect(api.post).toHaveBeenCalledWith("/api/planner", {
-      title: "Call back time is ignored",
-      kind: "bug",
-      priority: "high",
-      area: "Main",
-      orgId: "o1",
-    });
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add item" })).not.toBeInTheDocument());
-  });
-
-  it("shows the API's message when it refuses an add", async () => {
-    vi.mocked(api.post).mockRejectedValue(new ApiError(400, "the title is required"));
-    renderAt("/planner");
-    await screen.findByText("Not Interested prospect being called");
-    await userEvent.click(screen.getByRole("button", { name: "Add item" }));
-    const sheet = await screen.findByRole("dialog", { name: "Add item" });
-    await userEvent.type(within(sheet).getByLabelText("Title"), "x");
-    await userEvent.click(within(sheet).getByRole("button", { name: "Add item" }));
-    expect(await within(sheet).findByRole("alert")).toHaveTextContent("The title is required.");
   });
 
   it("edits an item another member reported", async () => {
@@ -237,7 +416,7 @@ describe("Planner page", () => {
     let current = open;
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       const url = new URL(path, "http://x");
-      if (url.pathname === "/api/planner") return listFor("open", role);
+      if (url.pathname === "/api/planner") return listFor([], role);
       if (url.pathname === "/api/planner/i1") return { item: current, comments, role };
       return {};
     });
@@ -275,7 +454,7 @@ describe("Planner page", () => {
     let comments: PlannerComment[] = [];
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       const url = new URL(path, "http://x");
-      if (url.pathname === "/api/planner") return listFor("open", role);
+      if (url.pathname === "/api/planner") return listFor([], role);
       if (url.pathname === "/api/planner/i1") return { item: open, comments, role };
       return {};
     });
@@ -300,8 +479,8 @@ describe("Planner page", () => {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       const url = new URL(path, "http://x");
       if (url.pathname === "/api/planner") {
-        const l = listFor("open", role);
-        if (gone) for (const g of l.groups) for (const a of g.areas) a.items = a.items.filter((i) => i.id !== "i1");
+        const l = listFor([], role);
+        if (gone) l.rows = l.rows.filter((i) => i.id !== "i1");
         return l;
       }
       if (url.pathname === "/api/planner/i1") return { item: open, comments: [], role };
@@ -318,12 +497,6 @@ describe("Planner page", () => {
     await waitFor(() => expect(screen.queryByText("Not Interested prospect being called")).not.toBeInTheDocument());
     expect(screen.getByText("Which leads count as booked?")).toBeInTheDocument();
   });
-
-  it("says how to find closed items when nothing is open", async () => {
-    vi.mocked(api.get).mockImplementation(async () => ({ orgs: [{ id: "o1", role: "member" }], groups: [] }));
-    renderAt("/planner");
-    expect(await screen.findByText(/No open items/)).toBeInTheDocument();
-  });
 });
 
 /**
@@ -332,6 +505,140 @@ describe("Planner page", () => {
  * a missing "Reported Issue" column shows the API's message; the list
  * refreshes with the imported items beside the existing ones.
  */
+describe("Planner header filters (epic #252, Task 5)", () => {
+  function address(): string {
+    return screen.getByLabelText("address").textContent ?? "";
+  }
+  function asked(): string[] {
+    return vi.mocked(api.get).mock.calls.map((c) => c[0] as string).filter((p) => p.startsWith("/api/planner?"));
+  }
+
+  it("filters by two picked statuses, shows Closed once it is picked, and keeps both in the address and the request", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(screen.queryByText("Discrepancy in call status marking")).not.toBeInTheDocument();
+    const status = screen.getByRole("button", { name: "Status" });
+    expect(status).toHaveAttribute("aria-haspopup", "dialog");
+    expect(status).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(status);
+    expect(status).toHaveAttribute("aria-expanded", "true");
+    const pop = screen.getByRole("dialog", { name: "Filter by Status" });
+    const labels = within(pop).getAllByRole("checkbox").map((c) => c.parentElement?.textContent);
+    expect(labels).toEqual(["New", "Shaping", "In progress", "Needs confirmation", "Closed"]);
+    await userEvent.click(within(pop).getByRole("checkbox", { name: "New" }));
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Filter by Status" })).getByRole("checkbox", { name: "Closed" }));
+    await waitFor(() => expect(address()).toBe("/planner?status=new&status=closed"));
+    expect(asked()).toContain("/api/planner?page=1&status=new&status=closed");
+    expect(await screen.findByText("Discrepancy in call status marking")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Status, filtered" })).toBeInTheDocument();
+  });
+
+  it("opens a shared address with its filters, and the request carries them", async () => {
+    renderAt("/planner?area=Main&status=closed&kind=bug&by=Internal&q=call");
+    await screen.findByRole("table");
+    expect(asked()).toEqual(["/api/planner?page=1&area=Main&status=closed&kind=bug&by=Internal&q=call"]);
+    expect(screen.getByRole("button", { name: "Status, filtered" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Kind, filtered" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reported by, filtered" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Priority" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Search issues and comments")).toHaveValue("call");
+    await userEvent.click(screen.getByRole("button", { name: "Status, filtered" }));
+    expect(within(screen.getByRole("dialog", { name: "Filter by Status" })).getByRole("checkbox", { name: "Closed" })).toBeChecked();
+  });
+
+  it("lists the organisation's reporters, and a picked name it does not use so it can be unticked", async () => {
+    serveList({ reporters: ["Internal", "Uability"] });
+    renderAt("/planner?by=Someone+Else");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Reported by, filtered" }));
+    const pop = screen.getByRole("dialog", { name: "Filter by Reported by" });
+    expect(within(pop).getAllByRole("checkbox").map((c) => c.parentElement?.textContent)).toEqual(["Internal", "Uability", "Someone Else"]);
+    await userEvent.click(within(pop).getByRole("checkbox", { name: "Someone Else" }));
+    await waitFor(() => expect(address()).toBe("/planner"));
+  });
+
+  it("returns to page 1 when a filter changes on page 3", async () => {
+    serveList({ total: 150 });
+    renderAt("/planner?page=3");
+    await screen.findByRole("table");
+    expect(asked()).toContain("/api/planner?page=3");
+    await userEvent.click(screen.getByRole("button", { name: "Kind" }));
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Filter by Kind" })).getByRole("checkbox", { name: "Bug" }));
+    await waitFor(() => expect(address()).toBe("/planner?kind=bug"));
+    expect(asked()).toContain("/api/planner?page=1&kind=bug");
+  });
+
+  it("returns to page 1 when the search term changes", async () => {
+    serveList({ total: 150 });
+    renderAt("/planner?page=2&area=Main");
+    await screen.findByRole("table");
+    await userEvent.type(screen.getByLabelText("Search issues and comments"), "crm");
+    await waitFor(() => expect(address()).toBe("/planner?area=Main&q=crm"));
+    expect(asked()).toContain("/api/planner?page=1&area=Main&q=crm");
+    // One request for the whole term, after the typing stops.
+    expect(asked().filter((p) => p.includes("q="))).toEqual(["/api/planner?page=1&area=Main&q=crm"]);
+  });
+
+  it("filters by a Reported date range, and does not apply a from after the to", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Reported" }));
+    const pop = screen.getByRole("dialog", { name: "Filter by Reported" });
+    fireEvent.change(within(pop).getByLabelText("From"), { target: { value: "2026-11-17" } });
+    await waitFor(() => expect(address()).toBe("/planner?from=2026-11-17"));
+    fireEvent.change(within(screen.getByRole("dialog", { name: "Filter by Reported" })).getByLabelText("To"), { target: { value: "2026-11-30" } });
+    await waitFor(() => expect(address()).toBe("/planner?from=2026-11-17&to=2026-11-30"));
+    expect(asked()).toContain("/api/planner?page=1&from=2026-11-17&to=2026-11-30");
+    expect(screen.getByRole("button", { name: "Reported, filtered" })).toBeInTheDocument();
+
+    fireEvent.change(within(screen.getByRole("dialog", { name: "Filter by Reported" })).getByLabelText("From"), { target: { value: "2026-12-15" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("The from date must be on or before the to date.");
+    expect(address()).toBe("/planner?from=2026-11-17&to=2026-11-30");
+  });
+
+  it("clears one header's filter, and Clear all filters clears every one and the term", async () => {
+    renderAt("/planner?status=closed&kind=bug&q=call&page=2");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Status, filtered" }));
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Filter by Status" })).getByRole("button", { name: "Clear" }));
+    await waitFor(() => expect(address()).toBe("/planner?kind=bug&q=call"));
+    expect(screen.getByRole("button", { name: "Status" })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Clear all filters" }));
+    await waitFor(() => expect(address()).toBe("/planner"));
+    expect(screen.getByLabelText("Search issues and comments")).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "Clear all filters" })).not.toBeInTheDocument();
+  });
+
+  it("closes the filter panel on Esc and on a click outside it", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Priority" }));
+    expect(screen.getByRole("dialog", { name: "Filter by Priority" })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Filter by Priority" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Priority" }));
+    await userEvent.click(screen.getByRole("heading", { name: "Planner" }));
+    expect(screen.queryByRole("dialog", { name: "Filter by Priority" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the headers when no item matches, so the filter can be changed back", async () => {
+    serveList({ rows: [], total: 0 });
+    renderAt("/planner?priority=urgent");
+    expect(await screen.findByText("No items match these filters.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Priority, filtered" })).toBeInTheDocument();
+  });
+
+  it("lets a viewer filter and search the grid", async () => {
+    role = "viewer";
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(screen.getByRole("searchbox", { name: "Search issues and comments" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Kind" }));
+    expect(screen.getByRole("dialog", { name: "Filter by Kind" })).toBeInTheDocument();
+  });
+});
+
 describe("Planner import screen", () => {
   const sheetCsv = "I No,Reported Issue,Reported By,Reported Date,Priority,Status,Comments\n20,Discrepancy in call status marking,Internal,16-Nov-2026,High,Closed,\n";
 
@@ -352,7 +659,7 @@ describe("Planner import screen", () => {
   it.each(["member", "viewer"])("is hidden from a %s", async (r) => {
     role = r;
     renderAt("/planner");
-    await screen.findByRole("region", { name: "Beacon" });
+    await screen.findByRole("table");
     expect(screen.queryByRole("button", { name: "Import from sheet" })).not.toBeInTheDocument();
   });
 
@@ -362,6 +669,7 @@ describe("Planner import screen", () => {
       added: 5,
       skipped: [{ row: 7, reason: "no title" }, { row: 9, reason: 'unreadable date "32-Nov-2026"' }],
       notes: [{ row: 4, note: 'status "Parked" read as New' }],
+      summary: ['2 rows with status "Done" were read as Closed'],
     });
     const sheet = await openImport();
     await fillAndImport(sheet);
@@ -371,6 +679,8 @@ describe("Planner import screen", () => {
     expect(skipped).toHaveTextContent("Row 7: no title");
     expect(skipped).toHaveTextContent('Row 9: unreadable date "32-Nov-2026"');
     expect(within(sheet).getByRole("list", { name: "Rows read differently" })).toHaveTextContent('Row 4: status "Parked" read as New');
+    // The whole-file line (epic 252, Done read as Closed) shows once.
+    expect(within(sheet).getByRole("list", { name: "Import summary" })).toHaveTextContent('2 rows with status "Done" were read as Closed');
   });
 
   it("imports into the admin's organisation when no project is chosen", async () => {
@@ -411,15 +721,15 @@ describe("Planner import screen", () => {
     expect(api.post).not.toHaveBeenCalled();
   });
 
-  it("refreshes the list with the imported items beside the existing ones", async () => {
+  it("refreshes the grid with the imported items, their numbers and comments beside the existing ones", async () => {
     role = "admin";
     const imported = item({ id: "i9", title: "Discrepancy in call status marking", status: "new", reportedBy: "Internal", sheetNumber: "20" });
     let done = false;
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       const url = new URL(path, "http://x");
       if (url.pathname === "/api/planner") {
-        const l = listFor("open", role);
-        if (done) l.groups[0]!.areas[0]!.items.push(imported);
+        const l = listFor([], role);
+        if (done) l.rows.push({ ...imported, commentLines: 2, latestComment: { body: "17-Nov: called again", author: "Sheet import", authorKind: "import", createdAt: "2026-12-31T00:00:00Z" } });
         return l;
       }
       if (url.pathname === "/api/work/targets") return { targets: [{ id: "r1", fullName: "acme/beacon-api", projectId: "p1", projectName: "Beacon", factoryEnabled: true }] };
@@ -432,9 +742,13 @@ describe("Planner import screen", () => {
     const sheet = await openImport();
     await fillAndImport(sheet);
     await userEvent.click(await within(sheet).findByRole("button", { name: "Done" }));
-    const beacon = screen.getByRole("region", { name: "Beacon" });
-    expect(await within(beacon).findByRole("link", { name: /Discrepancy in call status marking/ })).toBeInTheDocument();
-    expect(within(beacon).getByRole("link", { name: /Not Interested prospect being called/ })).toBeInTheDocument();
+    // A member's title cell is the edit-in-place button (Task 6).
+    expect(await screen.findByRole("button", { name: "Discrepancy in call status marking" })).toBeInTheDocument();
+    const added = bodyRows().find((r) => r[1] === "Discrepancy in call status marking")!;
+    expect(added[0]).toBe("20");
+    expect(added[4]).toBe("16 Nov 2026");
+    expect(added[7]).toBe("17-Nov: called again+1");
+    expect(screen.getByRole("button", { name: "Not Interested prospect being called" })).toBeInTheDocument();
   });
 });
 
@@ -457,7 +771,7 @@ describe("Planner page — Shape this and Investigate this", () => {
   function serve(current: PlannerItem) {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       const url = new URL(path, "http://x");
-      if (url.pathname === "/api/planner") return listFor("open", role);
+      if (url.pathname === "/api/planner") return listFor([], role);
       if (url.pathname === `/api/planner/${current.id}`) return { item: current, comments: [], role };
       if (url.pathname === "/api/work/targets") return twoProjects;
       return {};
@@ -564,5 +878,392 @@ describe("formatReportedOn", () => {
     expect(formatReportedOn("2026-11-16")).toBe("16 Nov 2026");
     expect(formatReportedOn("2026-01-01")).toBe("1 Jan 2026");
     expect(formatReportedOn("not a date")).toBe("not a date");
+  });
+});
+
+describe("Planner grid helpers", () => {
+  it("draws All only when there is more than one tab, and sums its count", () => {
+    expect(plannerTabs([])).toEqual([]);
+    expect(plannerTabs([{ area: "Main", count: 4 }]).map((t) => t.label)).toEqual(["Main"]);
+    const tabs = plannerTabs([
+      { area: "Main", count: 4 },
+      { area: "", count: 2 },
+    ]);
+    expect(tabs.map((t) => [t.label, t.area, t.count])).toEqual([
+      ["All", null, 6],
+      ["Main", "Main", 4],
+      ["No area", "", 2],
+    ]);
+    expect(selectedTab(tabs, null)?.label).toBe("All");
+    expect(selectedTab(tabs, "")?.label).toBe("No area");
+    expect(selectedTab(tabs, "Elsewhere")).toBeUndefined();
+  });
+
+  it("writes nothing in the Comments cell for an item with no comment", () => {
+    expect(commentCellText({ latestComment: null, commentLines: 0 })).toBeNull();
+    expect(
+      commentCellText({ commentLines: 1, latestComment: { body: "two\nlines", author: "A", authorKind: "work", createdAt: "2026-12-01T23:00:00Z" } }),
+    ).toEqual({ text: "1 Dec 2026 — two lines", more: 0 });
+  });
+});
+
+/**
+ * Edit a cell in place (epic #252, Task 6). Pinned: a member's title saves on
+ * Enter, Esc and leaving the field save nothing, a blank title is not sent and
+ * says the title is required; Kind and Priority save at once through PATCH,
+ * Status through the panel's status route; another member's item is editable;
+ * a refused save puts the previous value back with the API's message; a
+ * viewer gets plain text in every cell.
+ */
+describe("Planner grid — editing in place", () => {
+  it("saves a title typed in place with Enter, and the cell shows it", async () => {
+    vi.mocked(api.patch).mockResolvedValue({ item: { ...open, title: "Not Interested lead called again" } });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.click(within(rowOf("Not Interested prospect being called")).getByRole("button", { name: "Not Interested prospect being called" }));
+    const box = screen.getByRole("textbox", { name: "Reported issue" });
+    expect(box).toHaveFocus();
+    await userEvent.clear(box);
+    await userEvent.type(box, "Not Interested lead called again{Enter}");
+    expect(api.patch).toHaveBeenCalledWith("/api/planner/i1", { title: "Not Interested lead called again" });
+    await waitFor(() => expect(bodyRows()[0]![1]).toBe("Not Interested lead called again"));
+    expect(screen.queryByRole("textbox", { name: "Reported issue" })).not.toBeInTheDocument();
+  });
+
+  it("puts the previous title back on Esc and saves nothing", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Not Interested prospect being called" }));
+    const box = screen.getByRole("textbox", { name: "Reported issue" });
+    await userEvent.clear(box);
+    await userEvent.type(box, "Half typed{Escape}");
+    expect(screen.queryByRole("textbox", { name: "Reported issue" })).not.toBeInTheDocument();
+    expect(bodyRows()[0]![1]).toBe("Not Interested prospect being called");
+    expect(api.patch).not.toHaveBeenCalled();
+  });
+
+  it("does not save a cleared title and says the title is required", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Not Interested prospect being called" }));
+    const box = screen.getByRole("textbox", { name: "Reported issue" });
+    await userEvent.clear(box);
+    await userEvent.type(box, "   {Enter}");
+    expect(api.patch).not.toHaveBeenCalled();
+    expect(bodyRows()[0]![1]).toBe("Not Interested prospect being called");
+    expect(within(rowOf("Not Interested prospect being called")).getByRole("alert")).toHaveTextContent("The title is required.");
+  });
+
+  it("does not save when the title field is left without Enter", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Not Interested prospect being called" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Reported issue" }), " more");
+    await userEvent.click(screen.getByRole("heading", { name: "Planner" }));
+    expect(screen.queryByRole("textbox", { name: "Reported issue" })).not.toBeInTheDocument();
+    expect(api.patch).not.toHaveBeenCalled();
+  });
+
+  it("saves a priority picked in place at once", async () => {
+    vi.mocked(api.patch).mockResolvedValue({ item: { ...open, priority: "urgent" } });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.selectOptions(within(rowOf("Not Interested prospect being called")).getByRole("combobox", { name: "Priority" }), "urgent");
+    expect(api.patch).toHaveBeenCalledWith("/api/planner/i1", { priority: "urgent" });
+    await waitFor(() => expect(bodyRows()[0]![5]).toBe("Urgent"));
+  });
+
+  it("saves a kind picked in place at once", async () => {
+    vi.mocked(api.patch).mockResolvedValue({ item: { ...open, kind: "query" } });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.selectOptions(within(rowOf("Not Interested prospect being called")).getByRole("combobox", { name: "Kind" }), "query");
+    expect(api.patch).toHaveBeenCalledWith("/api/planner/i1", { kind: "query" });
+    await waitFor(() => expect(bodyRows()[0]![2]).toBe("Query"));
+  });
+
+  it("changes the status in place through the panel's status route, and the panel shows its log line", async () => {
+    let comments: PlannerComment[] = [];
+    let current = open;
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname === "/api/planner") return listFor([], role);
+      if (url.pathname === "/api/planner/i1") return { item: current, comments, role };
+      return {};
+    });
+    vi.mocked(api.post).mockImplementation(async () => {
+      current = { ...open, status: "shaping" };
+      comments = [
+        { id: "c1", entry: "status", authorKind: "person", author: "Asha", body: "Status: New → Shaping", fromStatus: "new", toStatus: "shaping", createdAt: "2026-11-20T09:00:00Z" },
+      ];
+      return { item: current };
+    });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.selectOptions(within(rowOf("Not Interested prospect being called")).getByRole("combobox", { name: "Status" }), "shaping");
+    expect(api.post).toHaveBeenCalledWith("/api/planner/i1/status", { status: "shaping" });
+    expect(api.patch).not.toHaveBeenCalled();
+    await waitFor(() => expect(bodyRows()[0]![6]).toBe("Shaping"));
+    await userEvent.click(within(rowOf("Not Interested prospect being called")).getByRole("link", { name: "Open number 21" }));
+    const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
+    expect(await within(sheet).findByText("Status: New → Shaping")).toBeInTheDocument();
+  });
+
+  it("edits in place an item another member reported", async () => {
+    // Uability reported it; the signed-in member is someone else, and the API allows it.
+    vi.mocked(api.patch).mockResolvedValue({ item: { ...open, priority: "low" } });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(bodyRows()[0]![3]).toBe("Uability");
+    await userEvent.selectOptions(within(rowOf("Not Interested prospect being called")).getByRole("combobox", { name: "Priority" }), "low");
+    await waitFor(() => expect(bodyRows()[0]![5]).toBe("Low"));
+  });
+
+  it("puts the previous value back and says why when a save is refused", async () => {
+    vi.mocked(api.patch).mockRejectedValue(new ApiError(403, "viewers cannot change the planner"));
+    renderAt("/planner");
+    await screen.findByRole("table");
+    const r = rowOf("Not Interested prospect being called");
+    await userEvent.selectOptions(within(r).getByRole("combobox", { name: "Priority" }), "urgent");
+    expect(await within(r).findByRole("alert")).toHaveTextContent("Viewers cannot change the planner.");
+    expect(within(r).getByRole("combobox", { name: "Priority" })).toHaveValue("high");
+
+    await userEvent.click(within(r).getByRole("button", { name: "Not Interested prospect being called" }));
+    const box = screen.getByRole("textbox", { name: "Reported issue" });
+    await userEvent.clear(box);
+    await userEvent.type(box, "Renamed{Enter}");
+    const titleCell = within(r).getAllByRole("cell")[1]!;
+    await waitFor(() => expect(within(titleCell).getByRole("alert")).toHaveTextContent("Viewers cannot change the planner."));
+    expect(bodyRows()[0]![1]).toBe("Not Interested prospect being called");
+  });
+
+  it("gives a viewer plain text in every cell", async () => {
+    role = "viewer";
+    renderAt("/planner");
+    await screen.findByRole("table");
+    // The header row carries the filter buttons (Task 5); the body cells carry no control.
+    const [, body] = within(grid()).getAllByRole("rowgroup");
+    expect(within(body!).queryByRole("combobox")).not.toBeInTheDocument();
+    expect(within(body!).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(body!).queryByRole("textbox")).not.toBeInTheDocument();
+    expect(bodyRows()[0]).toEqual(["21", "Not Interested prospect being called", "Bug", "Uability", "16 Nov 2026", "High", "New", ""]);
+  });
+});
+
+/**
+ * Entry rows (epic #252, Task 7): a blank row above the header and one below
+ * the last row, for writers only. Enter with a title creates an Idea in the
+ * open tab's area; the new row stays where it was typed until the tab, a
+ * filter or the page changes; Esc and an empty Enter send nothing; a refused
+ * create keeps the text and says why.
+ */
+describe("Planner grid — entry rows", () => {
+  const typed = item({ id: "n1", title: "Callback reminders for no-shows", kind: "idea", priority: "medium", status: "new", area: "", projectId: null, projectName: null, reportedBy: "Asha", reportedOn: "2026-12-31", sheetNumber: "1" });
+  const top = () => screen.getByRole("textbox", { name: "New issue at the top" });
+  const bottom = () => screen.getByRole("textbox", { name: "New issue at the bottom" });
+
+  /** The list answers the created item too once it exists, as the server would after a reload. */
+  function serveWithCreated() {
+    let created = false;
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname === "/api/planner") {
+        const l = listFor(url.searchParams.getAll("status"), role, areaOf(url));
+        if (created && areaOf(url) === null) l.rows.unshift({ ...typed, commentLines: 0, latestComment: null });
+        return l;
+      }
+      return {};
+    });
+    vi.mocked(api.post).mockImplementation(async (_p: string, body: unknown) => {
+      created = true;
+      return { item: { ...typed, title: (body as { title: string }).title } };
+    });
+  }
+
+  it("adds an Idea from the top row on Enter, keeps it at the top and shows a fresh entry row", async () => {
+    serveWithCreated();
+    renderAt("/planner");
+    await screen.findByRole("table");
+    const box = top();
+    expect(box).toHaveAttribute("placeholder", "Type a new issue and press Enter");
+    await userEvent.type(box, "  Callback reminders for no-shows  {Enter}");
+    expect(api.post).toHaveBeenCalledWith("/api/planner", { orgId: "o1", title: "Callback reminders for no-shows", kind: "idea", area: "" });
+    await waitFor(() => expect(bodyRows()[0]![1]).toBe("Callback reminders for no-shows"));
+    expect(bodyRows()[0]).toEqual(["1", "Callback reminders for no-shows", "Idea", "Asha", "31 Dec 2026", "Medium", "New", ""]);
+    expect(top()).toHaveValue("");
+    // The refetched list carries it too; it is shown once, where it was typed.
+    await waitFor(() => expect(vi.mocked(api.get).mock.calls.filter((c) => (c[0] as string).startsWith("/api/planner?")).length).toBeGreaterThan(1));
+    expect(bodyRows().filter((r) => r[1] === "Callback reminders for no-shows")).toHaveLength(1);
+    // The entry row sits above the header row.
+    const [head] = within(grid()).getAllByRole("rowgroup");
+    const headRows = within(head!).getAllByRole("row");
+    expect(within(headRows[0]!).getByRole("textbox")).toBe(top());
+    expect(within(headRows[1]!).getAllByRole("columnheader")).toHaveLength(8);
+  });
+
+  it("adds from the bottom row and keeps the new row at the bottom", async () => {
+    serveWithCreated();
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.type(bottom(), "Callback reminders for no-shows{Enter}");
+    await waitFor(() => expect(bodyRows().at(-1)![1]).toBe("Callback reminders for no-shows"));
+    await waitFor(() => expect(vi.mocked(api.get).mock.calls.filter((c) => (c[0] as string).startsWith("/api/planner?")).length).toBeGreaterThan(1));
+    expect(bodyRows().at(-1)![1]).toBe("Callback reminders for no-shows");
+    expect(bodyRows().filter((r) => r[1] === "Callback reminders for no-shows")).toHaveLength(1);
+    expect(bottom()).toHaveValue("");
+    const [, , foot] = within(grid()).getAllByRole("rowgroup");
+    expect(within(foot!).getByRole("textbox")).toBe(bottom());
+  });
+
+  it("gives the new item the open area tab", async () => {
+    vi.mocked(api.post).mockResolvedValue({ item: { ...typed, area: "Queries" } });
+    renderAt("/planner?area=Queries");
+    await screen.findByRole("table");
+    await userEvent.type(top(), "Callback reminders for no-shows{Enter}");
+    expect(api.post).toHaveBeenCalledWith("/api/planner", { orgId: "o1", title: "Callback reminders for no-shows", kind: "idea", area: "Queries" });
+  });
+
+  it("lets the new row join the sorted list when the tab changes", async () => {
+    vi.mocked(api.post).mockResolvedValue({ item: typed });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.type(bottom(), "Callback reminders for no-shows{Enter}");
+    await waitFor(() => expect(bodyRows().at(-1)![1]).toBe("Callback reminders for no-shows"));
+    await userEvent.click(screen.getByRole("tab", { name: "Queries · 1" }));
+    await waitFor(() => expect(bodyRows().map((r) => r[1])).toEqual(["Which leads count as booked?"]));
+    await userEvent.click(screen.getByRole("tab", { name: "All · 3" }));
+    await waitFor(() => expect(bodyRows()).toHaveLength(3));
+    expect(bodyRows().map((r) => r[1])).not.toContain("Callback reminders for no-shows");
+  });
+
+  it("clears the row on Esc and creates nothing", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.type(top(), "Half an idea{Escape}");
+    expect(top()).toHaveValue("");
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("creates nothing on Enter with no title", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.type(top(), "{Enter}");
+    await userEvent.type(bottom(), "    {Enter}");
+    expect(api.post).not.toHaveBeenCalled();
+    expect(bodyRows()).toHaveLength(3);
+  });
+
+  it("keeps the typed text and says why when the create is refused", async () => {
+    vi.mocked(api.post).mockRejectedValue(new ApiError(403, "viewers can read the planner but not change it"));
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.type(top(), "Callback reminders{Enter}");
+    expect(await screen.findByText("Viewers can read the planner but not change it.")).toHaveAttribute("role", "alert");
+    expect(top()).toHaveValue("Callback reminders");
+    expect(bodyRows()).toHaveLength(3);
+  });
+
+  it("shows a viewer no entry row", async () => {
+    role = "viewer";
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(screen.queryByPlaceholderText("Type a new issue and press Enter")).not.toBeInTheDocument();
+    expect(within(grid()).getAllByRole("rowgroup")).toHaveLength(2);
+  });
+});
+
+/**
+ * The phone grid (epic #252, Task 8; spec "Phone grid", design D10). Pinned:
+ * under 1024px the grid has four columns as plain text, a tap on a row opens
+ * the side panel, there is no entry row and no cell editing, and the filters
+ * of the hidden columns are reachable through the Filters sheet. At 1024px and
+ * up the grid is unchanged.
+ */
+describe("Planner grid — under 1024px", () => {
+  let original: typeof window.matchMedia;
+  let listeners: Array<() => void> = [];
+  let width = 360;
+  function setWidth(w: number) {
+    width = w;
+    listeners.forEach((l) => l());
+  }
+  beforeEach(() => {
+    original = window.matchMedia;
+    listeners = [];
+    width = 360;
+    window.matchMedia = vi.fn((q: string) => {
+      const m = /max-width: (\d+)px/.exec(q);
+      return {
+        get matches() {
+          return m ? width <= Number(m[1]) : /min-width: (\d+)px/.exec(q) ? width >= Number(/min-width: (\d+)px/.exec(q)![1]) : false;
+        },
+        addEventListener: (_: string, l: () => void) => listeners.push(l),
+        removeEventListener: (_: string, l: () => void) => (listeners = listeners.filter((x) => x !== l)),
+      };
+    }) as unknown as typeof window.matchMedia;
+  });
+  afterEach(() => {
+    window.matchMedia = original;
+  });
+
+  it("shows four columns as plain text, with no entry row and nothing to edit", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(within(grid()).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["No", "Reported issue", "Priority", "Status"]);
+    expect(bodyRows()[0]).toEqual(["21", "Not Interested prospect being called", "High", "New"]);
+    expect(within(grid()).queryByRole("textbox")).toBeNull();
+    expect(within(grid()).queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "New issue at the top" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "New issue at the bottom" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Click to edit" })).toBeNull();
+    // Tabs and the pager are still drawn.
+    expect(screen.getByRole("tablist", { name: "Areas" })).toBeInTheDocument();
+  });
+
+  it("opens the side panel when a row is tapped, keeping the address's filters", async () => {
+    renderAt("/planner?area=Main");
+    await screen.findByRole("table");
+    const r = rowOf("Not Interested prospect being called");
+    fireEvent.click(within(r).getAllByRole("cell")[3]!);
+    await waitFor(() => expect(screen.getByLabelText("address")).toHaveTextContent("/planner/i1?area=Main"));
+    expect(await screen.findByRole("dialog", { name: "Not Interested prospect being called" })).toBeInTheDocument();
+  });
+
+  it("puts Kind, Reported by and Reported behind the Filters button, and keeps Priority and Status in the header", async () => {
+    serveList({ reporters: ["Internal", "Uability"] });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(screen.getByRole("button", { name: "Priority" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Status" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+    const sheet = screen.getByRole("dialog", { name: "Filters" });
+    const kind = within(sheet).getByRole("region", { name: "Filter by Kind" });
+    await userEvent.click(within(kind).getByRole("checkbox", { name: "Bug" }));
+    await waitFor(() => expect(screen.getByLabelText("address")).toHaveTextContent("/planner?kind=bug"));
+    expect(within(screen.getByRole("dialog", { name: "Filters" })).getByRole("region", { name: "Filter by Reported by" })).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog", { name: "Filters" })).getByLabelText("From")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByRole("button", { name: "Filters, filtered" })).toBeInTheDocument();
+  });
+
+  it("draws the full grid again when the screen widens to 1024px", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(within(grid()).getAllByRole("columnheader")).toHaveLength(4);
+    act(() => setWidth(1024));
+    await waitFor(() => expect(within(grid()).getAllByRole("columnheader")).toHaveLength(8));
+    expect(screen.getByRole("textbox", { name: "New issue at the top" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Filters" })).toBeNull();
+  });
+  it("does not reopen the Filters sheet by itself after the screen widens and narrows again", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+    expect(screen.getByRole("dialog", { name: "Filters" })).toBeInTheDocument();
+    act(() => setWidth(1024));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull());
+    act(() => setWidth(360));
+    await waitFor(() => expect(within(grid()).getAllByRole("columnheader")).toHaveLength(4));
+    expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull();
   });
 });

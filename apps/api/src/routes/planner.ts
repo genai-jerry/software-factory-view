@@ -4,7 +4,6 @@ import {
   PLANNER_PRIORITIES,
   auditLog,
   movePlannerStatus,
-  PLANNER_STATUSES,
   isPlannerKind,
   isPlannerPriority,
   isPlannerStatus,
@@ -20,7 +19,7 @@ import {
   type PlannerStatus,
 } from "@console/db";
 import type { Db } from "@console/db";
-import { and, asc, count, eq, inArray, ne, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, exists, gte, ilike, inArray, lte, ne, or, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { FastifyInstance } from "fastify";
 import { canWrite, isAdmin, orgRole, requireAuth, type AppDeps, type OrgRole, type RequestCtx } from "../context.js";
@@ -53,8 +52,9 @@ const IMPORT_BODY_LIMIT = 2 * 1024 * 1024;
 const MAX_IMPORT_ROWS = 2000;
 const INSERT_CHUNK = 500;
 
-const SORTS = ["priority", "status", "reported"] as const;
-type PlannerSort = (typeof SORTS)[number];
+/** Design D1: a page of the list holds 50 rows. */
+export const PLANNER_PAGE_SIZE = 50;
+const MAX_FILTER_VALUE = 200;
 
 export interface PlannerItemDto {
   id: string;
@@ -76,10 +76,22 @@ export interface PlannerItemDto {
   updatedAt: string;
 }
 
-export interface PlannerGroup {
-  projectId: string | null;
-  projectName: string | null;
-  areas: Array<{ area: string; items: PlannerItemDto[] }>;
+/** One row of the grid: the item plus what its Comments cell shows (design "API contract", D6). */
+export interface PlannerRowDto extends PlannerItemDto {
+  /** `comment` entries only — status lines are history, not comments (D6). */
+  commentLines: number;
+  latestComment: { body: string; author: string; authorKind: "person" | "import" | "work"; createdAt: string } | null;
+}
+
+/** The answer of `GET /api/planner`: one page of rows, the total, and the tabs' counts. */
+export interface PlannerListPage {
+  orgs: Array<{ id: string; role: string }>;
+  rows: PlannerRowDto[];
+  total: number;
+  page: number;
+  pageSize: number;
+  areas: Array<{ area: string; count: number }>;
+  reporters: string[];
 }
 
 export interface PlannerCommentDto {
@@ -125,9 +137,14 @@ async function myName(deps: AppDeps, ctx: RequestCtx): Promise<string> {
 const starter = alias(users, "planner_conversation_starter");
 
 /** Items with everything the DTO shows, for the given conditions (always org-scoped by the caller). */
-async function loadItems(deps: AppDeps, ctx: RequestCtx, where: SQL | undefined): Promise<PlannerItemDto[]> {
+async function loadItems(
+  deps: AppDeps,
+  ctx: RequestCtx,
+  where: SQL | undefined,
+  window?: { limit: number; offset: number },
+): Promise<PlannerItemDto[]> {
   const db = deps.dbh.db;
-  const rows = await db
+  const query = db
     .select({
       item: plannerItems,
       projectName: projects.name,
@@ -144,7 +161,12 @@ async function loadItems(deps: AppDeps, ctx: RequestCtx, where: SQL | undefined)
     .leftJoin(shapeConversations, eq(shapeConversations.id, plannerItems.conversationId))
     .leftJoin(starter, eq(starter.id, plannerItems.conversationUserId))
     .leftJoin(repos, eq(repos.id, plannerItems.issueRepoId))
-    .where(where);
+    .where(where)
+    // Newest reported, then newest created, then id: a stable order, so two
+    // loads never swap rows between pages (design "API contract").
+    .orderBy(desc(plannerItems.reportedOn), desc(plannerItems.createdAt), desc(plannerItems.id))
+    .$dynamic();
+  const rows = await (window ? query.limit(window.limit).offset(window.offset) : query);
   if (rows.length === 0) return [];
   const counts = await db
     .select({ itemId: plannerComments.itemId, n: count() })
@@ -202,57 +224,168 @@ async function loadItem(deps: AppDeps, ctx: RequestCtx, id: string): Promise<Pla
   return found[0] ?? null;
 }
 
-const priorityRank = new Map(PLANNER_PRIORITIES.map((p) => [p.code, p.rank]));
-const statusRank = new Map(PLANNER_STATUSES.map((s) => [s.code, s.rank]));
-
-/** Newest reported first, then title — the tie-break every sort shares. */
-function byReportedThenTitle(a: PlannerItemDto, b: PlannerItemDto): number {
-  if (a.reportedOn !== b.reportedOn) return a.reportedOn < b.reportedOn ? 1 : -1;
-  return a.title.localeCompare(b.title);
+/**
+ * The Comments cell of each row (D6): how many `comment` entries an item has
+ * and the newest one. One query for the whole page, newest first, so the
+ * first entry seen per item is its latest.
+ */
+async function withLatestComments(deps: AppDeps, ctx: RequestCtx, items: PlannerItemDto[]): Promise<PlannerRowDto[]> {
+  if (items.length === 0) return [];
+  const log = await deps.dbh.db
+    .select({
+      itemId: plannerComments.itemId,
+      body: plannerComments.body,
+      author: plannerComments.authorName,
+      authorKind: plannerComments.authorKind,
+      createdAt: plannerComments.createdAt,
+    })
+    .from(plannerComments)
+    .where(
+      and(
+        inArray(plannerComments.orgId, ctx.orgIds),
+        inArray(
+          plannerComments.itemId,
+          items.map((i) => i.id),
+        ),
+        eq(plannerComments.entry, "comment"),
+      ),
+    )
+    .orderBy(desc(plannerComments.createdAt), desc(plannerComments.ordinal));
+  const latest = new Map<string, PlannerRowDto["latestComment"]>();
+  const lines = new Map<string, number>();
+  for (const c of log) {
+    lines.set(c.itemId, (lines.get(c.itemId) ?? 0) + 1);
+    if (!latest.has(c.itemId)) {
+      latest.set(c.itemId, { body: c.body, author: c.author, authorKind: c.authorKind, createdAt: c.createdAt.toISOString() });
+    }
+  }
+  return items.map((it) => ({ ...it, commentLines: lines.get(it.id) ?? 0, latestComment: latest.get(it.id) ?? null }));
 }
 
-export function comparePlannerItems(sort: PlannerSort): (a: PlannerItemDto, b: PlannerItemDto) => number {
-  return (a, b) => {
-    if (sort === "priority") {
-      const d = (priorityRank.get(a.priority) ?? 99) - (priorityRank.get(b.priority) ?? 99);
-      if (d !== 0) return d;
-    } else if (sort === "status") {
-      const d = (statusRank.get(a.status) ?? 99) - (statusRank.get(b.status) ?? 99);
-      if (d !== 0) return d;
-    }
-    return byReportedThenTitle(a, b);
-  };
+/** A query value as a list: a repeated key arrives as an array (design "API contract"). */
+export function toList(v: unknown): string[] {
+  if (typeof v === "string") return [v];
+  if (Array.isArray(v)) return v.filter((x): x is string => typeof x === "string");
+  return [];
+}
+
+/** The last value of a single-valued parameter, or undefined when absent. */
+function single(v: unknown): string | undefined {
+  const list = toList(v);
+  return list.length === 0 ? undefined : list[list.length - 1];
+}
+
+/** A real calendar date written `YYYY-MM-DD`. */
+function isIsoDate(v: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+}
+
+export interface PlannerListFilters {
+  page: number;
+  /** Absent = all areas; "" = No area (D2). */
+  area: string | undefined;
+  /** Empty = every status but Closed. */
+  statuses: PlannerStatus[];
+  kinds: PlannerKind[];
+  priorities: PlannerPriority[];
+  reporters: string[];
+  from: string | undefined;
+  to: string | undefined;
+  /** Text search, trimmed; undefined when blank (design Task 2). */
+  q: string | undefined;
 }
 
 /**
- * Projects by name with "No project" last, areas by name with "No area" last,
- * items by the chosen sort. Done in TypeScript (design "Grouping and sort"):
- * it avoids raw SQL and is cheap at the size of a planning sheet.
+ * Hand validation of the list's query (profile convention: no zod for
+ * requests). Every refusal names the parameter. Unknown parameters, the old
+ * `sort` among them, are ignored.
  */
-export function groupPlannerItems(items: PlannerItemDto[], sort: PlannerSort): PlannerGroup[] {
-  const byProject = new Map<string, { projectId: string | null; projectName: string | null; areas: Map<string, PlannerItemDto[]> }>();
-  for (const it of items) {
-    const key = it.projectId ?? "";
-    let g = byProject.get(key);
-    if (!g) {
-      g = { projectId: it.projectId, projectName: it.projectName, areas: new Map() };
-      byProject.set(key, g);
+export function readListQuery(query: Record<string, unknown>): { ok: true; filters: PlannerListFilters } | { ok: false; error: string } {
+  const pageRaw = single(query.page);
+  let page = 1;
+  if (pageRaw !== undefined) {
+    if (!/^\d+$/.test(pageRaw) || Number(pageRaw) < 1 || !Number.isSafeInteger(Number(pageRaw))) {
+      return { ok: false, error: "page must be a whole number from 1" };
     }
-    const list = g.areas.get(it.area) ?? [];
-    list.push(it);
-    g.areas.set(it.area, list);
+    page = Number(pageRaw);
   }
-  const lastWhenEmpty = (a: string, b: string) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b));
-  const cmp = comparePlannerItems(sort);
-  return [...byProject.values()]
-    .sort((a, b) => lastWhenEmpty(a.projectName ?? "", b.projectName ?? ""))
-    .map((g) => ({
-      projectId: g.projectId,
-      projectName: g.projectName,
-      areas: [...g.areas.entries()]
-        .sort(([a], [b]) => lastWhenEmpty(a, b))
-        .map(([area, list]) => ({ area, items: list.sort(cmp) })),
-    }));
+  const area = single(query.area);
+  if (area !== undefined && area.length > MAX_FILTER_VALUE) return { ok: false, error: `area is longer than ${MAX_FILTER_VALUE} characters` };
+  const statuses = toList(query.status);
+  if (!statuses.every(isPlannerStatus)) return { ok: false, error: "status must be new, shaping, in_progress, needs_confirmation or closed" };
+  const kinds = toList(query.kind);
+  if (!kinds.every(isPlannerKind)) return { ok: false, error: "kind must be idea, bug or query" };
+  const priorities = toList(query.priority);
+  if (!priorities.every(isPlannerPriority)) return { ok: false, error: "priority must be urgent, high, medium or low" };
+  const reporters = toList(query.by);
+  if (reporters.some((r) => r.length > MAX_FILTER_VALUE)) return { ok: false, error: `by is longer than ${MAX_FILTER_VALUE} characters` };
+  const from = single(query.from);
+  if (from !== undefined && !isIsoDate(from)) return { ok: false, error: "from must be a date written YYYY-MM-DD" };
+  const to = single(query.to);
+  if (to !== undefined && !isIsoDate(to)) return { ok: false, error: "to must be a date written YYYY-MM-DD" };
+  if (from !== undefined && to !== undefined && from > to) return { ok: false, error: "from must be on or before to" };
+  // A blank term is no term; the limit is counted on the trimmed term.
+  const qRaw = single(query.q)?.trim();
+  const q = qRaw === undefined || qRaw === "" ? undefined : qRaw;
+  if (q !== undefined && q.length > MAX_FILTER_VALUE) return { ok: false, error: `the search is longer than ${MAX_FILTER_VALUE} characters` };
+  return {
+    ok: true,
+    filters: {
+      page,
+      area,
+      statuses: [...new Set(statuses)] as PlannerStatus[],
+      kinds: [...new Set(kinds)] as PlannerKind[],
+      priorities: [...new Set(priorities)] as PlannerPriority[],
+      reporters: [...new Set(reporters)],
+      from,
+      to,
+      q,
+    },
+  };
+}
+
+/** A LIKE pattern that finds `term` literally: `\`, `%` and `_` are escaped (Postgres's default escape is `\`). */
+export function containsPattern(term: string): string {
+  return `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+}
+
+/** Every condition but the area one (D3: a tab's count follows every other filter). */
+function filterConditions(db: Db, orgIds: string[], f: PlannerListFilters): SQL[] {
+  const conds: SQL[] = [inArray(plannerItems.orgId, orgIds)];
+  if (f.statuses.length === 0) conds.push(ne(plannerItems.status, "closed"));
+  else conds.push(inArray(plannerItems.status, f.statuses));
+  if (f.kinds.length > 0) conds.push(inArray(plannerItems.kind, f.kinds));
+  if (f.priorities.length > 0) conds.push(inArray(plannerItems.priority, f.priorities));
+  if (f.reporters.length > 0) conds.push(inArray(plannerItems.reportedBy, f.reporters));
+  // `reported_on` is a date column in string mode, so ISO strings compare as dates.
+  if (f.from !== undefined) conds.push(gte(plannerItems.reportedOn, f.from));
+  if (f.to !== undefined) conds.push(lte(plannerItems.reportedOn, f.to));
+  if (f.q !== undefined) {
+    // Text search (spec "Text search"): the title or any comment contains the
+    // term, ignoring case. Status lines are history, not comments (D6), so
+    // they are not searched. The comment must sit in the item's own org.
+    const pattern = containsPattern(f.q);
+    const inComments = db
+      .select({ one: plannerComments.id })
+      .from(plannerComments)
+      .where(
+        and(
+          eq(plannerComments.itemId, plannerItems.id),
+          eq(plannerComments.orgId, plannerItems.orgId),
+          eq(plannerComments.entry, "comment"),
+          ilike(plannerComments.body, pattern),
+        ),
+      );
+    conds.push(or(ilike(plannerItems.title, pattern), exists(inComments))!);
+  }
+  return conds;
+}
+
+/** Areas by name, "No area" last. */
+function byAreaName(a: string, b: string): number {
+  return a === "" ? (b === "" ? 0 : 1) : b === "" ? -1 : a.localeCompare(b);
 }
 
 /** The most of an item's log a conversation is given as background (design Task 6). */
@@ -308,6 +441,27 @@ function todayUtc(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+/**
+ * The number a new row takes (design D4): the highest whole number already used
+ * as a sheet number in the same organisation and area, plus one, or "1" when
+ * there is none. The sheet numbers each tab on its own, and so does the grid.
+ * Numbers that are not whole numbers (an imported "12a") are skipped.
+ */
+export async function nextSheetNumber(db: Db, orgId: string, area: string): Promise<string> {
+  const used = await db
+    .selectDistinct({ n: plannerItems.sheetNumber })
+    .from(plannerItems)
+    .where(and(eq(plannerItems.orgId, orgId), eq(plannerItems.area, area)));
+  let max = 0;
+  for (const { n } of used) {
+    const t = n?.trim() ?? "";
+    if (!/^\d+$/.test(t)) continue;
+    const v = Number(t);
+    if (Number.isSafeInteger(v) && v > max) max = v;
+  }
+  return String(max + 1);
+}
+
 /** A project id that belongs to `orgId`, or null when it does not. */
 async function projectInOrg(deps: AppDeps, orgId: string, projectId: string): Promise<boolean> {
   if (!isUuid(projectId)) return false;
@@ -342,32 +496,63 @@ function checkFields(body: Record<string, unknown>, creating: boolean): FieldErr
 }
 
 export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void {
-  /** The list: grouped by project then area, closed items left out unless asked for. */
-  app.get<{ Querystring: { status?: string; sort?: string; orgId?: string } }>("/api/planner", async (req, reply) => {
+  /**
+   * The list (openspec 252-planner-spreadsheet-grid, design D1-D3): one page
+   * of 50 flat rows, newest reported first, with the total, the area tabs'
+   * counts and the reporters for the header filter. Sorting, filtering and
+   * paging run in the database, inside the caller's organisations; a filter
+   * only narrows inside that scope.
+   */
+  app.get<{ Querystring: Record<string, unknown> }>("/api/planner", async (req, reply) => {
     const ctx = await requireAuth(deps, req, reply);
     if (!ctx) return;
-    const status = req.query.status ?? "open";
-    if (status !== "open" && status !== "all" && !isPlannerStatus(status)) {
-      return reply.code(400).send({ error: "status must be open, all or one of the five statuses" });
-    }
-    const sort = (req.query.sort ?? "priority") as PlannerSort;
-    if (!SORTS.includes(sort)) return reply.code(400).send({ error: "sort must be priority, status or reported" });
+    const query = req.query && typeof req.query === "object" ? req.query : {};
+    const read = readListQuery(query);
+    if (!read.ok) return reply.code(400).send({ error: read.error });
+    const f = read.filters;
     let orgIds = ctx.orgIds;
-    if (req.query.orgId !== undefined) {
-      if (!ctx.orgIds.includes(req.query.orgId)) return reply.code(404).send({ error: "organisation not found" });
-      orgIds = [req.query.orgId];
+    const askedOrg = single(query.orgId);
+    if (askedOrg !== undefined) {
+      if (!ctx.orgIds.includes(askedOrg)) return reply.code(404).send({ error: "organisation not found" });
+      orgIds = [askedOrg];
     }
 
-    const conds: SQL[] = [inArray(plannerItems.orgId, orgIds)];
-    if (status === "open") conds.push(ne(plannerItems.status, "closed"));
-    else if (status !== "all") conds.push(eq(plannerItems.status, status));
-    const items = await loadItems(deps, ctx, and(...conds));
+    const db = deps.dbh.db;
+    const others = filterConditions(db, orgIds, f);
+    const conds = f.area === undefined ? others : [...others, eq(plannerItems.area, f.area)];
+    const where = and(...conds);
 
-    const roles = await deps.dbh.db
+    const totalRow = await db.select({ n: count() }).from(plannerItems).where(where);
+    const total = Number(totalRow[0]?.n ?? 0);
+    const items = await loadItems(deps, ctx, where, {
+      limit: PLANNER_PAGE_SIZE,
+      offset: (f.page - 1) * PLANNER_PAGE_SIZE,
+    });
+    const rows = await withLatestComments(deps, ctx, items);
+
+    // Every area in scope is a tab, even one a filter empties (design "API contract").
+    const scope = inArray(plannerItems.orgId, orgIds);
+    const used = await db.selectDistinct({ area: plannerItems.area }).from(plannerItems).where(scope);
+    const counted = await db
+      .select({ area: plannerItems.area, n: count() })
+      .from(plannerItems)
+      .where(and(...others))
+      .groupBy(plannerItems.area);
+    const countOf = new Map(counted.map((c) => [c.area, Number(c.n)]));
+    const areas = used
+      .map((u) => u.area)
+      .sort(byAreaName)
+      .map((area) => ({ area, count: countOf.get(area) ?? 0 }));
+    const reporters = (await db.selectDistinct({ by: plannerItems.reportedBy }).from(plannerItems).where(scope))
+      .map((r) => r.by)
+      .sort((a, b) => a.localeCompare(b));
+
+    const roles = await db
       .select({ id: memberships.orgId, role: memberships.role })
       .from(memberships)
       .where(and(eq(memberships.userId, ctx.userId), inArray(memberships.orgId, orgIds)));
-    return { orgs: roles, groups: groupPlannerItems(items, sort) };
+    const answer: PlannerListPage = { orgs: roles, rows, total, page: f.page, pageSize: PLANNER_PAGE_SIZE, areas, reporters };
+    return answer;
   });
 
   /** One item with its comment log, oldest first. */
@@ -381,7 +566,7 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
     return { item, comments, role };
   });
 
-  /** Add: status New, reported by the signed-in person, today's date (spec "Adding a bug"). */
+  /** Add: status New, reported by the signed-in person, today's date and the next number in its area (spec "Adding a bug", design D4). */
   app.post<{ Body: Record<string, unknown> }>("/api/planner", async (req, reply) => {
     const ctx = await requireAuth(deps, req, reply);
     if (!ctx) return;
@@ -414,12 +599,15 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
     if (!canWrite(role)) return reply.code(403).send({ error: VIEWER_REFUSED });
     if (projectId && !(await projectInOrg(deps, orgId, projectId))) return reply.code(404).send({ error: "project not found" });
 
+    const area = typeof body.area === "string" ? body.area.trim() : "";
+    const sheetNumber = await nextSheetNumber(deps.dbh.db, orgId, area);
     const inserted = await deps.dbh.db
       .insert(plannerItems)
       .values({
         orgId,
         projectId,
-        area: typeof body.area === "string" ? body.area.trim() : "",
+        area,
+        sheetNumber,
         title: (body.title as string).trim(),
         kind: body.kind as PlannerKind,
         priority: isPlannerPriority(body.priority) ? body.priority : "medium",
@@ -535,7 +723,7 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
         payload: { projectId, area, defaultKind, added: items.length, skipped: sheet.skipped.length, notes: notes.length },
       });
     });
-    return { added: items.length, skipped: sheet.skipped, notes };
+    return { added: items.length, skipped: sheet.skipped, notes, summary: sheet.summary };
   });
 
   /** Edit any item of the organisation, whoever reported it (spec "Editing another member's item"). */
