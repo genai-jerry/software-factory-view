@@ -998,9 +998,26 @@ export interface PlannerComment {
   createdAt: string;
 }
 
-export interface PlannerList {
+/** One row of the planner grid: the item plus what its Comments cell shows (epic #252, design "API contract"). */
+export interface PlannerRow extends PlannerItem {
+  /** People's and the sheet's comments only; status lines are left out (design D6). */
+  commentLines: number;
+  latestComment: { body: string; author: string; authorKind: "person" | "import" | "work"; createdAt: string } | null;
+}
+
+/** `GET /api/planner`: one page of rows, newest reported first, with the total and the area tabs' counts. */
+export interface PlannerListPage {
   orgs: Array<{ id: string; role: string }>;
-  groups: Array<{ projectId: string | null; projectName: string | null; areas: Array<{ area: string; items: PlannerItem[] }> }>;
+  rows: PlannerRow[];
+  /** Items matching every filter, across all pages. */
+  total: number;
+  /** The page answered, 1-based. */
+  page: number;
+  pageSize: number;
+  /** Every area in scope, by name, "" (No area) last; each count follows every filter but the area. */
+  areas: Array<{ area: string; count: number }>;
+  /** Every "reported by" name in scope, for the header filter. */
+  reporters: string[];
 }
 
 export interface PlannerItemView {

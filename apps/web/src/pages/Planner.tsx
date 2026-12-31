@@ -16,12 +16,14 @@ import {
   TITLE_REQUIRED_MESSAGE,
   canWritePlanner,
   formatReportedOn,
+  groupPlannerRows,
   parseSort,
+  plannerListPath,
   parseStatusFilter,
   plannerStatusLabel,
   type PlannerStatusFilter,
 } from "../lib/planner.js";
-import type { PlannerComment, PlannerItem, PlannerItemView, PlannerKind, PlannerList, PlannerPriority, PlannerStatus } from "../types.js";
+import type { PlannerComment, PlannerItem, PlannerItemView, PlannerKind, PlannerListPage, PlannerPriority, PlannerStatus } from "../types.js";
 import { NEW_PRODUCT, targetOptions, type Target as ShapeTarget } from "./Shape.js";
 
 /**
@@ -56,9 +58,12 @@ export function PlannerPage() {
   const sort = parseSort(params.get("sort"));
   const search = params.toString() ? `?${params.toString()}` : "";
 
+  // The API answers one page of flat rows (epic #252, Task 1); the page keeps
+  // its grouped look by grouping and sorting that page here until the grid
+  // replaces it. The sort no longer goes to the API.
   const list = useQuery({
-    queryKey: ["planner", status, sort],
-    queryFn: () => api.get<PlannerList>(`/api/planner?status=${encodeURIComponent(status)}&sort=${encodeURIComponent(sort)}`),
+    queryKey: ["planner", status],
+    queryFn: () => api.get<PlannerListPage>(plannerListPath(status)),
   });
 
   function setParam(key: "status" | "sort", value: string, fallback: string) {
@@ -68,7 +73,7 @@ export function PlannerPage() {
     setParams(next, { replace: true });
   }
 
-  const groups = list.data?.groups ?? [];
+  const groups = list.data ? groupPlannerRows(list.data.rows, sort) : [];
   const empty = list.isSuccess && groups.length === 0;
   // The organisation a new item goes to when no project is chosen: the first
   // one where this person may write. With a project, the API uses its organisation.

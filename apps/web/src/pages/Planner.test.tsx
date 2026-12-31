@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PlannerComment, PlannerItem, PlannerList } from "../types.js";
+import type { PlannerComment, PlannerItem, PlannerListPage, PlannerRow } from "../types.js";
 
 vi.mock("../api.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api.js")>()),
@@ -52,18 +52,12 @@ const query = item({ id: "i2", title: "Which leads count as booked?", kind: "que
 const loose = item({ id: "i3", title: "Dark theme for the leads page", kind: "idea", priority: "medium", projectId: null, projectName: null, area: "" });
 const closed = item({ id: "i4", title: "Discrepancy in call status marking", status: "closed", reportedBy: "Internal" });
 
-function listFor(status: string, role = "member"): PlannerList {
+/** The flat page the API answers (epic #252, Task 1); no status = every status but Closed. */
+function listFor(statuses: string[], role = "member"): PlannerListPage {
   const all = [open, query, loose, closed];
-  const shown = all.filter((i) => (status === "open" ? i.status !== "closed" : status === "all" ? true : i.status === status));
-  const groups: PlannerList["groups"] = [];
-  for (const i of shown) {
-    let g = groups.find((x) => x.projectId === i.projectId);
-    if (!g) groups.push((g = { projectId: i.projectId, projectName: i.projectName, areas: [] }));
-    let a = g.areas.find((x) => x.area === i.area);
-    if (!a) g.areas.push((a = { area: i.area, items: [] }));
-    a.items.push(i);
-  }
-  return { orgs: [{ id: "o1", role }], groups };
+  const shown = all.filter((i) => (statuses.length === 0 ? i.status !== "closed" : statuses.includes(i.status)));
+  const rows: PlannerRow[] = shown.map((i) => ({ ...i, commentLines: 0, latestComment: null }));
+  return { orgs: [{ id: "o1", role }], rows, total: rows.length, page: 1, pageSize: 50, areas: [], reporters: [] };
 }
 
 let role = "member";
@@ -76,7 +70,7 @@ beforeEach(() => {
   vi.mocked(api.del).mockReset();
   vi.mocked(api.get).mockImplementation(async (path: string) => {
     const url = new URL(path, "http://x");
-    if (url.pathname === "/api/planner") return listFor(url.searchParams.get("status") ?? "open", role);
+    if (url.pathname === "/api/planner") return listFor(url.searchParams.getAll("status"), role);
     if (url.pathname === "/api/planner/i1") return { item: open, comments: [], role };
     if (url.pathname === "/api/work/targets") return { targets: [{ id: "r1", fullName: "acme/beacon-api", projectId: "p1", projectName: "Beacon", factoryEnabled: true }] };
     return {};
@@ -120,20 +114,45 @@ describe("Planner page", () => {
     renderAt("/planner");
     await screen.findByText("Not Interested prospect being called");
     expect(screen.queryByText("Discrepancy in call status marking")).not.toBeInTheDocument();
-    expect(vi.mocked(api.get)).toHaveBeenCalledWith("/api/planner?status=open&sort=priority");
+    expect(vi.mocked(api.get)).toHaveBeenCalledWith("/api/planner?page=1");
 
     await userEvent.selectOptions(screen.getByLabelText("Status filter"), "closed");
     expect(await screen.findByText("Discrepancy in call status marking")).toBeInTheDocument();
     expect(screen.queryByText("Not Interested prospect being called")).not.toBeInTheDocument();
-    expect(vi.mocked(api.get)).toHaveBeenCalledWith("/api/planner?status=closed&sort=priority");
+    expect(vi.mocked(api.get)).toHaveBeenCalledWith("/api/planner?page=1&status=closed");
   });
 
-  it("asks the API for the chosen sort", async () => {
+  it("sorts the page by the chosen tab without sending a sort to the API", async () => {
+    const urgent = item({ id: "i5", title: "Urgent and older", priority: "urgent", reportedOn: "2026-11-01" });
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname === "/api/planner") {
+        const l = listFor([], role);
+        l.rows.push({ ...urgent, commentLines: 0, latestComment: null });
+        return l;
+      }
+      return {};
+    });
+    renderAt("/planner");
+    await screen.findByText("Urgent and older");
+    const main = () => within(screen.getByRole("region", { name: "Beacon" })).getAllByRole("link").map((l) => l.textContent ?? "");
+    // Priority (the default): Urgent before High.
+    expect(main()[0]).toContain("Urgent and older");
+    await userEvent.click(screen.getByRole("tab", { name: "Reported date" }));
+    expect(screen.getByRole("tab", { name: "Reported date" })).toHaveAttribute("aria-selected", "true");
+    // Newest reported first.
+    expect(main()[0]).toContain("Not Interested prospect being called");
+    for (const [path] of vi.mocked(api.get).mock.calls) expect(String(path)).not.toContain("sort=");
+  });
+
+  it("asks for every status when the filter picks All", async () => {
     renderAt("/planner");
     await screen.findByText("Not Interested prospect being called");
-    await userEvent.click(screen.getByRole("tab", { name: "Reported date" }));
-    expect(vi.mocked(api.get)).toHaveBeenCalledWith("/api/planner?status=open&sort=reported");
-    expect(screen.getByRole("tab", { name: "Reported date" })).toHaveAttribute("aria-selected", "true");
+    await userEvent.selectOptions(screen.getByLabelText("Status filter"), "all");
+    expect(await screen.findByText("Discrepancy in call status marking")).toBeInTheDocument();
+    expect(vi.mocked(api.get)).toHaveBeenCalledWith(
+      "/api/planner?page=1&status=new&status=shaping&status=in_progress&status=needs_confirmation&status=closed",
+    );
   });
 
   it("shows a viewer no write controls, on the list or the item", async () => {
@@ -237,7 +256,7 @@ describe("Planner page", () => {
     let current = open;
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       const url = new URL(path, "http://x");
-      if (url.pathname === "/api/planner") return listFor("open", role);
+      if (url.pathname === "/api/planner") return listFor([], role);
       if (url.pathname === "/api/planner/i1") return { item: current, comments, role };
       return {};
     });
@@ -275,7 +294,7 @@ describe("Planner page", () => {
     let comments: PlannerComment[] = [];
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       const url = new URL(path, "http://x");
-      if (url.pathname === "/api/planner") return listFor("open", role);
+      if (url.pathname === "/api/planner") return listFor([], role);
       if (url.pathname === "/api/planner/i1") return { item: open, comments, role };
       return {};
     });
@@ -300,8 +319,8 @@ describe("Planner page", () => {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       const url = new URL(path, "http://x");
       if (url.pathname === "/api/planner") {
-        const l = listFor("open", role);
-        if (gone) for (const g of l.groups) for (const a of g.areas) a.items = a.items.filter((i) => i.id !== "i1");
+        const l = listFor([], role);
+        if (gone) l.rows = l.rows.filter((i) => i.id !== "i1");
         return l;
       }
       if (url.pathname === "/api/planner/i1") return { item: open, comments: [], role };
@@ -320,7 +339,7 @@ describe("Planner page", () => {
   });
 
   it("says how to find closed items when nothing is open", async () => {
-    vi.mocked(api.get).mockImplementation(async () => ({ orgs: [{ id: "o1", role: "member" }], groups: [] }));
+    vi.mocked(api.get).mockImplementation(async () => ({ ...listFor([]), rows: [], total: 0 }));
     renderAt("/planner");
     expect(await screen.findByText(/No open items/)).toBeInTheDocument();
   });
@@ -418,8 +437,8 @@ describe("Planner import screen", () => {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       const url = new URL(path, "http://x");
       if (url.pathname === "/api/planner") {
-        const l = listFor("open", role);
-        if (done) l.groups[0]!.areas[0]!.items.push(imported);
+        const l = listFor([], role);
+        if (done) l.rows.push({ ...imported, commentLines: 0, latestComment: null });
         return l;
       }
       if (url.pathname === "/api/work/targets") return { targets: [{ id: "r1", fullName: "acme/beacon-api", projectId: "p1", projectName: "Beacon", factoryEnabled: true }] };
@@ -457,7 +476,7 @@ describe("Planner page — Shape this and Investigate this", () => {
   function serve(current: PlannerItem) {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       const url = new URL(path, "http://x");
-      if (url.pathname === "/api/planner") return listFor("open", role);
+      if (url.pathname === "/api/planner") return listFor([], role);
       if (url.pathname === `/api/planner/${current.id}`) return { item: current, comments: [], role };
       if (url.pathname === "/api/work/targets") return twoProjects;
       return {};

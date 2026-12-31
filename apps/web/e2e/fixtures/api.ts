@@ -27,7 +27,7 @@ import type {
   OrgSettings,
   PlannerComment,
   PlannerItem,
-  PlannerList,
+  PlannerListPage,
   PastRunItem,
   ProjectsData,
   RunningItem,
@@ -786,12 +786,17 @@ const plannerItems: PlannerItem[] = [
   plannerItem({ id: "pi-3", title: "A dark theme for the reminders page", kind: "idea", priority: "medium", projectId: null, projectName: null, area: "" }),
 ];
 
-const plannerList: PlannerList = {
+const plannerList: PlannerListPage = {
   orgs: [{ id: IDS.org, role: "admin" }],
-  groups: [
-    { projectId: "p1", projectName: "A project with a fairly long name for a phone", areas: [{ area: plannerItems[0]!.area, items: plannerItems.slice(0, 2) }] },
-    { projectId: null, projectName: null, areas: [{ area: "", items: plannerItems.slice(2) }] },
+  rows: plannerItems.map((i) => ({ ...i, commentLines: 0, latestComment: null })),
+  total: plannerItems.length,
+  page: 1,
+  pageSize: 50,
+  areas: [
+    { area: plannerItems[0]!.area, count: 2 },
+    { area: "", count: 1 },
   ],
+  reporters: [...new Set(plannerItems.map((i) => i.reportedBy))],
 };
 
 const plannerComments: PlannerComment[] = [
