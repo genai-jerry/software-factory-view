@@ -11,6 +11,9 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
+  // One line per test, so a failure in CI reads `<route> — <check>` in the job log
+  // (Playwright's CI default is dots). The HTML report is what CI uploads on failure.
+  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
   use: {
     baseURL: `http://127.0.0.1:${port}`,
     trace: "on-first-retry",
