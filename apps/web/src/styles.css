@@ -1851,6 +1851,13 @@ a.chip-link:hover { text-decoration: underline; }
 .planner-grid .planner-no { text-align: right; width: 3.5rem; }
 .planner-grid .planner-issue { max-width: 28rem; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .planner-grid .planner-comments { max-width: 24rem; }
+/* Editing in place (epic #252, Task 6): the cell's control looks like the cell until it is used. */
+.planner-grid .planner-cell-button { all: unset; cursor: text; display: block; overflow: hidden; text-overflow: ellipsis; }
+.planner-grid .planner-cell-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.planner-grid .planner-cell-input { width: 100%; min-width: 16rem; font: inherit; font-weight: 400; }
+.planner-grid .planner-cell-select { font: inherit; background: transparent; color: inherit; border: 1px solid transparent; padding: 0.1rem 0.2rem; }
+.planner-grid .planner-cell-select:hover, .planner-grid .planner-cell-select:focus { border-color: var(--border); }
+.planner-grid .planner-cell-error { font-size: 0.8rem; font-weight: 400; white-space: normal; }
 .planner-comments a { display: flex; gap: 0.4rem; min-width: 0; text-decoration: none; }
 .planner-comment-text { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .planner-comment-more { color: var(--text-dim); flex: none; }

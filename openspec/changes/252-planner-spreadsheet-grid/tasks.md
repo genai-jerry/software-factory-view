@@ -197,7 +197,7 @@ opens the same filters; the list scopes the rows).
 ## Task 6 — Edit a cell in place
 
 **Repo:** software-factory-view. **Depends on:** Task 4.
-**Sub-issue:** #259.
+**Sub-issue:** #259. **Done:** implemented on `factory/259-edit-cell-in-place`.
 
 Let members, admins and owners change an item in the grid cell itself:
 

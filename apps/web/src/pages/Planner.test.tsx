@@ -97,10 +97,27 @@ function grid(): HTMLElement {
   return screen.getByRole("table");
 }
 
+/** The visible text of a cell: a picker shows its chosen option (Task 6), an error under it is left out. */
+function cellText(c: HTMLElement): string {
+  const select = c.querySelector("select");
+  if (select) return select.selectedOptions[0]?.textContent ?? "";
+  const clone = c.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll("[role=alert]").forEach((e) => e.remove());
+  return clone.textContent ?? "";
+}
+
 /** The visible text of each body row's cells. */
 function bodyRows(): string[][] {
   const [, body] = within(grid()).getAllByRole("rowgroup");
-  return within(body!).getAllByRole("row").map((r) => within(r).getAllByRole("cell").map((c) => c.textContent ?? ""));
+  return within(body!).getAllByRole("row").map((r) => within(r).getAllByRole("cell").map(cellText));
+}
+
+/** The body row whose Reported issue cell shows this title. */
+function rowOf(title: string): HTMLElement {
+  const [, body] = within(grid()).getAllByRole("rowgroup");
+  const found = within(body!).getAllByRole("row").find((r) => cellText(within(r).getAllByRole("cell")[1]!) === title);
+  if (!found) throw new Error(`no row ${title}`);
+  return found;
 }
 
 let role = "member";
@@ -251,7 +268,7 @@ describe("Planner page", () => {
     expect(none![7]).toBe("");
   });
 
-  it("opens the side panel from the Comments cell, the No cell or the title, keeping the tab", async () => {
+  it("opens the side panel from the Comments cell or the No cell, keeping the tab", async () => {
     serveList({
       rows: [row({ id: "i1", commentLines: 1, latestComment: { body: "Check the CRM", author: "Ravi", authorKind: "person", createdAt: "2026-11-18T09:00:00Z" } })],
     });
@@ -591,12 +608,13 @@ describe("Planner import screen", () => {
     const sheet = await openImport();
     await fillAndImport(sheet);
     await userEvent.click(await within(sheet).findByRole("button", { name: "Done" }));
-    expect(await screen.findByRole("link", { name: "Discrepancy in call status marking" })).toBeInTheDocument();
+    // A member's title cell is the edit-in-place button (Task 6).
+    expect(await screen.findByRole("button", { name: "Discrepancy in call status marking" })).toBeInTheDocument();
     const added = bodyRows().find((r) => r[1] === "Discrepancy in call status marking")!;
     expect(added[0]).toBe("20");
     expect(added[4]).toBe("16 Nov 2026");
     expect(added[7]).toBe("17-Nov: called again+1");
-    expect(screen.getByRole("link", { name: "Not Interested prospect being called" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Not Interested prospect being called" })).toBeInTheDocument();
   });
 });
 
@@ -752,5 +770,146 @@ describe("Planner grid helpers", () => {
     expect(
       commentCellText({ commentLines: 1, latestComment: { body: "two\nlines", author: "A", authorKind: "work", createdAt: "2026-12-01T23:00:00Z" } }),
     ).toEqual({ text: "1 Dec 2026 — two lines", more: 0 });
+  });
+});
+
+/**
+ * Edit a cell in place (epic #252, Task 6). Pinned: a member's title saves on
+ * Enter, Esc and leaving the field save nothing, a blank title is not sent and
+ * says the title is required; Kind and Priority save at once through PATCH,
+ * Status through the panel's status route; another member's item is editable;
+ * a refused save puts the previous value back with the API's message; a
+ * viewer gets plain text in every cell.
+ */
+describe("Planner grid — editing in place", () => {
+  it("saves a title typed in place with Enter, and the cell shows it", async () => {
+    vi.mocked(api.patch).mockResolvedValue({ item: { ...open, title: "Not Interested lead called again" } });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.click(within(rowOf("Not Interested prospect being called")).getByRole("button", { name: "Not Interested prospect being called" }));
+    const box = screen.getByRole("textbox", { name: "Reported issue" });
+    expect(box).toHaveFocus();
+    await userEvent.clear(box);
+    await userEvent.type(box, "Not Interested lead called again{Enter}");
+    expect(api.patch).toHaveBeenCalledWith("/api/planner/i1", { title: "Not Interested lead called again" });
+    await waitFor(() => expect(bodyRows()[0]![1]).toBe("Not Interested lead called again"));
+    expect(screen.queryByRole("textbox", { name: "Reported issue" })).not.toBeInTheDocument();
+  });
+
+  it("puts the previous title back on Esc and saves nothing", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Not Interested prospect being called" }));
+    const box = screen.getByRole("textbox", { name: "Reported issue" });
+    await userEvent.clear(box);
+    await userEvent.type(box, "Half typed{Escape}");
+    expect(screen.queryByRole("textbox", { name: "Reported issue" })).not.toBeInTheDocument();
+    expect(bodyRows()[0]![1]).toBe("Not Interested prospect being called");
+    expect(api.patch).not.toHaveBeenCalled();
+  });
+
+  it("does not save a cleared title and says the title is required", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Not Interested prospect being called" }));
+    const box = screen.getByRole("textbox", { name: "Reported issue" });
+    await userEvent.clear(box);
+    await userEvent.type(box, "   {Enter}");
+    expect(api.patch).not.toHaveBeenCalled();
+    expect(bodyRows()[0]![1]).toBe("Not Interested prospect being called");
+    expect(within(rowOf("Not Interested prospect being called")).getByRole("alert")).toHaveTextContent("The title is required.");
+  });
+
+  it("does not save when the title field is left without Enter", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Not Interested prospect being called" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Reported issue" }), " more");
+    await userEvent.click(screen.getByRole("heading", { name: "Planner" }));
+    expect(screen.queryByRole("textbox", { name: "Reported issue" })).not.toBeInTheDocument();
+    expect(api.patch).not.toHaveBeenCalled();
+  });
+
+  it("saves a priority picked in place at once", async () => {
+    vi.mocked(api.patch).mockResolvedValue({ item: { ...open, priority: "urgent" } });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.selectOptions(within(rowOf("Not Interested prospect being called")).getByRole("combobox", { name: "Priority" }), "urgent");
+    expect(api.patch).toHaveBeenCalledWith("/api/planner/i1", { priority: "urgent" });
+    await waitFor(() => expect(bodyRows()[0]![5]).toBe("Urgent"));
+  });
+
+  it("saves a kind picked in place at once", async () => {
+    vi.mocked(api.patch).mockResolvedValue({ item: { ...open, kind: "query" } });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.selectOptions(within(rowOf("Not Interested prospect being called")).getByRole("combobox", { name: "Kind" }), "query");
+    expect(api.patch).toHaveBeenCalledWith("/api/planner/i1", { kind: "query" });
+    await waitFor(() => expect(bodyRows()[0]![2]).toBe("Query"));
+  });
+
+  it("changes the status in place through the panel's status route, and the panel shows its log line", async () => {
+    let comments: PlannerComment[] = [];
+    let current = open;
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname === "/api/planner") return listFor([], role);
+      if (url.pathname === "/api/planner/i1") return { item: current, comments, role };
+      return {};
+    });
+    vi.mocked(api.post).mockImplementation(async () => {
+      current = { ...open, status: "shaping" };
+      comments = [
+        { id: "c1", entry: "status", authorKind: "person", author: "Asha", body: "Status: New → Shaping", fromStatus: "new", toStatus: "shaping", createdAt: "2026-11-20T09:00:00Z" },
+      ];
+      return { item: current };
+    });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.selectOptions(within(rowOf("Not Interested prospect being called")).getByRole("combobox", { name: "Status" }), "shaping");
+    expect(api.post).toHaveBeenCalledWith("/api/planner/i1/status", { status: "shaping" });
+    expect(api.patch).not.toHaveBeenCalled();
+    await waitFor(() => expect(bodyRows()[0]![6]).toBe("Shaping"));
+    await userEvent.click(within(rowOf("Not Interested prospect being called")).getByRole("link", { name: "Open number 21" }));
+    const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
+    expect(await within(sheet).findByText("Status: New → Shaping")).toBeInTheDocument();
+  });
+
+  it("edits in place an item another member reported", async () => {
+    // Uability reported it; the signed-in member is someone else, and the API allows it.
+    vi.mocked(api.patch).mockResolvedValue({ item: { ...open, priority: "low" } });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(bodyRows()[0]![3]).toBe("Uability");
+    await userEvent.selectOptions(within(rowOf("Not Interested prospect being called")).getByRole("combobox", { name: "Priority" }), "low");
+    await waitFor(() => expect(bodyRows()[0]![5]).toBe("Low"));
+  });
+
+  it("puts the previous value back and says why when a save is refused", async () => {
+    vi.mocked(api.patch).mockRejectedValue(new ApiError(403, "viewers cannot change the planner"));
+    renderAt("/planner");
+    await screen.findByRole("table");
+    const r = rowOf("Not Interested prospect being called");
+    await userEvent.selectOptions(within(r).getByRole("combobox", { name: "Priority" }), "urgent");
+    expect(await within(r).findByRole("alert")).toHaveTextContent("Viewers cannot change the planner.");
+    expect(within(r).getByRole("combobox", { name: "Priority" })).toHaveValue("high");
+
+    await userEvent.click(within(r).getByRole("button", { name: "Not Interested prospect being called" }));
+    const box = screen.getByRole("textbox", { name: "Reported issue" });
+    await userEvent.clear(box);
+    await userEvent.type(box, "Renamed{Enter}");
+    const titleCell = within(r).getAllByRole("cell")[1]!;
+    await waitFor(() => expect(within(titleCell).getByRole("alert")).toHaveTextContent("Viewers cannot change the planner."));
+    expect(bodyRows()[0]![1]).toBe("Not Interested prospect being called");
+  });
+
+  it("gives a viewer plain text in every cell", async () => {
+    role = "viewer";
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(within(grid()).queryByRole("combobox")).not.toBeInTheDocument();
+    expect(within(grid()).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(grid()).queryByRole("textbox")).not.toBeInTheDocument();
+    expect(bodyRows()[0]).toEqual(["21", "Not Interested prospect being called", "Bug", "Uability", "16 Nov 2026", "High", "New", ""]);
   });
 });
