@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -488,6 +488,140 @@ describe("Planner page", () => {
  * a missing "Reported Issue" column shows the API's message; the list
  * refreshes with the imported items beside the existing ones.
  */
+describe("Planner header filters (epic #252, Task 5)", () => {
+  function address(): string {
+    return screen.getByLabelText("address").textContent ?? "";
+  }
+  function asked(): string[] {
+    return vi.mocked(api.get).mock.calls.map((c) => c[0] as string).filter((p) => p.startsWith("/api/planner?"));
+  }
+
+  it("filters by two picked statuses, shows Closed once it is picked, and keeps both in the address and the request", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(screen.queryByText("Discrepancy in call status marking")).not.toBeInTheDocument();
+    const status = screen.getByRole("button", { name: "Status" });
+    expect(status).toHaveAttribute("aria-haspopup", "dialog");
+    expect(status).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(status);
+    expect(status).toHaveAttribute("aria-expanded", "true");
+    const pop = screen.getByRole("dialog", { name: "Filter by Status" });
+    const labels = within(pop).getAllByRole("checkbox").map((c) => c.parentElement?.textContent);
+    expect(labels).toEqual(["New", "Shaping", "In progress", "Needs confirmation", "Closed"]);
+    await userEvent.click(within(pop).getByRole("checkbox", { name: "New" }));
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Filter by Status" })).getByRole("checkbox", { name: "Closed" }));
+    await waitFor(() => expect(address()).toBe("/planner?status=new&status=closed"));
+    expect(asked()).toContain("/api/planner?page=1&status=new&status=closed");
+    expect(await screen.findByText("Discrepancy in call status marking")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Status, filtered" })).toBeInTheDocument();
+  });
+
+  it("opens a shared address with its filters, and the request carries them", async () => {
+    renderAt("/planner?area=Main&status=closed&kind=bug&by=Internal&q=call");
+    await screen.findByRole("table");
+    expect(asked()).toEqual(["/api/planner?page=1&area=Main&status=closed&kind=bug&by=Internal&q=call"]);
+    expect(screen.getByRole("button", { name: "Status, filtered" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Kind, filtered" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reported by, filtered" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Priority" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Search issues and comments")).toHaveValue("call");
+    await userEvent.click(screen.getByRole("button", { name: "Status, filtered" }));
+    expect(within(screen.getByRole("dialog", { name: "Filter by Status" })).getByRole("checkbox", { name: "Closed" })).toBeChecked();
+  });
+
+  it("lists the organisation's reporters, and a picked name it does not use so it can be unticked", async () => {
+    serveList({ reporters: ["Internal", "Uability"] });
+    renderAt("/planner?by=Someone+Else");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Reported by, filtered" }));
+    const pop = screen.getByRole("dialog", { name: "Filter by Reported by" });
+    expect(within(pop).getAllByRole("checkbox").map((c) => c.parentElement?.textContent)).toEqual(["Internal", "Uability", "Someone Else"]);
+    await userEvent.click(within(pop).getByRole("checkbox", { name: "Someone Else" }));
+    await waitFor(() => expect(address()).toBe("/planner"));
+  });
+
+  it("returns to page 1 when a filter changes on page 3", async () => {
+    serveList({ total: 150 });
+    renderAt("/planner?page=3");
+    await screen.findByRole("table");
+    expect(asked()).toContain("/api/planner?page=3");
+    await userEvent.click(screen.getByRole("button", { name: "Kind" }));
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Filter by Kind" })).getByRole("checkbox", { name: "Bug" }));
+    await waitFor(() => expect(address()).toBe("/planner?kind=bug"));
+    expect(asked()).toContain("/api/planner?page=1&kind=bug");
+  });
+
+  it("returns to page 1 when the search term changes", async () => {
+    serveList({ total: 150 });
+    renderAt("/planner?page=2&area=Main");
+    await screen.findByRole("table");
+    await userEvent.type(screen.getByLabelText("Search issues and comments"), "crm");
+    await waitFor(() => expect(address()).toBe("/planner?area=Main&q=crm"));
+    expect(asked()).toContain("/api/planner?page=1&area=Main&q=crm");
+    // One request for the whole term, after the typing stops.
+    expect(asked().filter((p) => p.includes("q="))).toEqual(["/api/planner?page=1&area=Main&q=crm"]);
+  });
+
+  it("filters by a Reported date range, and does not apply a from after the to", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Reported" }));
+    const pop = screen.getByRole("dialog", { name: "Filter by Reported" });
+    fireEvent.change(within(pop).getByLabelText("From"), { target: { value: "2026-11-17" } });
+    await waitFor(() => expect(address()).toBe("/planner?from=2026-11-17"));
+    fireEvent.change(within(screen.getByRole("dialog", { name: "Filter by Reported" })).getByLabelText("To"), { target: { value: "2026-11-30" } });
+    await waitFor(() => expect(address()).toBe("/planner?from=2026-11-17&to=2026-11-30"));
+    expect(asked()).toContain("/api/planner?page=1&from=2026-11-17&to=2026-11-30");
+    expect(screen.getByRole("button", { name: "Reported, filtered" })).toBeInTheDocument();
+
+    fireEvent.change(within(screen.getByRole("dialog", { name: "Filter by Reported" })).getByLabelText("From"), { target: { value: "2026-12-15" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("The from date must be on or before the to date.");
+    expect(address()).toBe("/planner?from=2026-11-17&to=2026-11-30");
+  });
+
+  it("clears one header's filter, and Clear all filters clears every one and the term", async () => {
+    renderAt("/planner?status=closed&kind=bug&q=call&page=2");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Status, filtered" }));
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Filter by Status" })).getByRole("button", { name: "Clear" }));
+    await waitFor(() => expect(address()).toBe("/planner?kind=bug&q=call"));
+    expect(screen.getByRole("button", { name: "Status" })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Clear all filters" }));
+    await waitFor(() => expect(address()).toBe("/planner"));
+    expect(screen.getByLabelText("Search issues and comments")).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "Clear all filters" })).not.toBeInTheDocument();
+  });
+
+  it("closes the filter panel on Esc and on a click outside it", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Priority" }));
+    expect(screen.getByRole("dialog", { name: "Filter by Priority" })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Filter by Priority" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Priority" }));
+    await userEvent.click(screen.getByRole("heading", { name: "Planner" }));
+    expect(screen.queryByRole("dialog", { name: "Filter by Priority" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the headers when no item matches, so the filter can be changed back", async () => {
+    serveList({ rows: [], total: 0 });
+    renderAt("/planner?priority=urgent");
+    expect(await screen.findByText("No items match these filters.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Priority, filtered" })).toBeInTheDocument();
+  });
+
+  it("lets a viewer filter and search the grid", async () => {
+    role = "viewer";
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(screen.getByRole("searchbox", { name: "Search issues and comments" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Kind" }));
+    expect(screen.getByRole("dialog", { name: "Filter by Kind" })).toBeInTheDocument();
+  });
+});
+
 describe("Planner import screen", () => {
   const sheetCsv = "I No,Reported Issue,Reported By,Reported Date,Priority,Status,Comments\n20,Discrepancy in call status marking,Internal,16-Nov-2026,High,Closed,\n";
 

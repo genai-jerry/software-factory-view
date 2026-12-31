@@ -172,7 +172,7 @@ the grid*.
 ## Task 5 — Column header filters, kept in the page address
 
 **Repo:** software-factory-view. **Depends on:** Task 2, Task 4.
-**Sub-issue:** #258.
+**Sub-issue:** #258. **Done:** implemented on `factory/258-planner-header-filters`.
 
 Give each column header of the grid a filter, like the sheet's filter
 arrows in image 1:

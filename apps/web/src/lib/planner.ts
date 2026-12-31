@@ -59,23 +59,6 @@ export function selectedTab(tabs: PlannerTab[], area: string | null): PlannerTab
   return tabs.find((t) => t.area === area);
 }
 
-/** The page address's 1-based `page`; anything else is page 1. */
-export function parsePage(v: string | null): number {
-  const n = v !== null && /^\d+$/.test(v) ? Number(v) : 1;
-  return n >= 1 ? n : 1;
-}
-
-/**
- * The list request for the page address (design "API contract"): the page
- * and the area tab. No status is sent, so Closed stays hidden; the header
- * filters task adds the rest of the address's filters here.
- */
-export function plannerListPath(area: string | null, page: number): string {
-  const q = new URLSearchParams({ page: String(page) });
-  if (area !== null) q.set("area", area);
-  return `/api/planner?${q.toString()}`;
-}
-
 /**
  * What a row's Comments cell shows (design D6, D7): the newest comment, a
  * person's with its date first and an imported line alone (its text already
