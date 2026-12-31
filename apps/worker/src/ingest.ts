@@ -10,8 +10,8 @@ import {
   type GhPull,
   type GhWorkflowRun,
 } from "@console/core";
-import { estates, issues, orgs, repos, webhookDeliveries, type Db } from "@console/db";
-import { and, eq } from "drizzle-orm";
+import { WORK_DISOWN, WORK_OWN, auditLog, estates, issues, memberships, orgs, repos, users, webhookDeliveries, type Db } from "@console/db";
+import { and, eq, sql } from "drizzle-orm";
 import {
   ensureRepo,
   projectComment,
@@ -78,6 +78,9 @@ export async function processWebhook(db: Db, cfg: ConsoleConfig, auth: AppAuth, 
           occurredAt: issue.updated_at,
         });
         await updateProfileStepFromIssue(db, repo, issue, p.action, label);
+      }
+      if (p.action === "assigned" || p.action === "unassigned") {
+        await recordSelfAssignment(db, repo, issue, p.action, p.sender?.login, (p["assignee"] as { login?: string } | null)?.login);
       }
       // A state flip on an epic is the moment its artifacts are about to be
       // reviewed — prefetch them so the gate panel opens warm.
@@ -153,6 +156,41 @@ export async function processWebhook(db: Db, cfg: ConsoleConfig, auth: AppAuth, 
     .update(webhookDeliveries)
     .set({ processedAt: new Date(), error: null })
     .where(eq(webhookDeliveries.deliveryGuid, job.deliveryGuid));
+}
+
+/**
+ * A person who assigns an issue to themselves on GitHub offers to own it: the
+ * factory runs work that has no other owner on their subscription. Assigning
+ * somebody else says nothing about that person's subscription, so it is not
+ * recorded. Coming off the issue, whoever does it, takes the offer back.
+ * Stamped with GitHub's own time, so a redelivery cannot reorder the two.
+ */
+async function recordSelfAssignment(
+  db: Db,
+  repo: RepoRef,
+  issue: GhIssue,
+  action: "assigned" | "unassigned",
+  sender: string | undefined,
+  assignee: string | undefined,
+): Promise<void> {
+  if (!assignee || (action === "assigned" && sender?.toLowerCase() !== assignee.toLowerCase())) return;
+  const person = (
+    await db
+      .select({ id: users.id })
+      .from(users)
+      .innerJoin(memberships, and(eq(memberships.userId, users.id), eq(memberships.orgId, repo.orgId)))
+      .where(sql`lower(${users.login}) = lower(${assignee})`)
+      .limit(1)
+  )[0];
+  if (!person) return;
+  await db.insert(auditLog).values({
+    orgId: repo.orgId,
+    actorUserId: person.id,
+    action: action === "assigned" ? WORK_OWN : WORK_DISOWN,
+    target: `${repo.fullName}#${issue.number}`,
+    payload: { via: "github" },
+    at: new Date(issue.updated_at),
+  });
 }
 
 const FORWARD_EVENTS = new Set(["issues", "issue_comment", "push", "milestone", "pull_request"]);

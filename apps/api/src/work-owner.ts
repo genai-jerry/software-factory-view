@@ -1,9 +1,9 @@
 import { InstallationClient, filedFromRefFromBody, githubActionsEnabled, parentRefFromBody, plainTitle } from "@console/core";
-import { auditLog, estates, issues, memberships, orgs, repos, telegramLinks, tokenWaits, users } from "@console/db";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { WORK_DISOWN, WORK_OWN, auditLog, estates, issues, memberships, orgs, repos, telegramLinks, tokenWaits, users } from "@console/db";
+import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { AppDeps } from "./context.js";
 import { fetchOrchestratorRuns } from "./orchestrator-dispatch.js";
-import { displayName } from "./personal-token.js";
+import { displayName, personalTokenMeta } from "./personal-token.js";
 import { startFactoryRole } from "./start-role.js";
 import { esc } from "./telegram/client.js";
 import { telegramApi, telegramEnabled } from "./telegram/index.js";
@@ -19,8 +19,13 @@ import { telegramApi, telegramEnabled } from "./telegram/index.js";
  *
  * The owner of a root item is the Compass user who opened it through Compass
  * (the `work.add` audit row openWorkIssue writes), else its GitHub author
- * mapped to a Compass member of the repo's org by GitHub id or login. An App
- * or bot author, or one who is not in Compass, means there is no owner.
+ * mapped to a Compass member of the repo's org by GitHub id or login.
+ *
+ * Work with neither (an App or bot author, or one who is not in Compass) is
+ * owned by whoever took it on: "Make it mine" on its page, or assigning it to
+ * themselves on GitHub (`WORK_OWN`). Only a person's own act counts, because
+ * the owner's subscription pays for the runs: being assigned by someone else
+ * changes nothing, and neither does taking on work that has an owner.
  */
 
 export interface WorkOwner {
@@ -155,6 +160,35 @@ async function openerOf(deps: AppDeps, orgId: string, repo: string, number: numb
   return row ?? null;
 }
 
+/**
+ * The Compass member who took on `repo#number`: the newest claim whose maker
+ * has not let it go since. A person who has left the org, or may only read it,
+ * no longer counts.
+ */
+async function claimantOf(deps: AppDeps, orgId: string, repo: string, number: number): Promise<WorkOwner | null> {
+  const rows = await deps.dbh.db
+    .select({ id: users.id, login: users.login, name: users.name, action: auditLog.action })
+    .from(auditLog)
+    .innerJoin(users, eq(users.id, auditLog.actorUserId))
+    .innerJoin(memberships, and(eq(memberships.userId, users.id), eq(memberships.orgId, orgId)))
+    .where(
+      and(
+        inArray(auditLog.action, [WORK_OWN, WORK_DISOWN]),
+        eq(auditLog.orgId, orgId),
+        ne(memberships.role, "viewer"),
+        sql`lower(${auditLog.target}) = lower(${`${repo}#${number}`})`,
+      ),
+    )
+    .orderBy(desc(auditLog.at));
+  const seen = new Set<string>();
+  for (const { action, ...who } of rows) {
+    if (seen.has(who.id)) continue;
+    seen.add(who.id);
+    if (action === WORK_OWN) return who;
+  }
+  return null;
+}
+
 /** A GitHub author as a Compass member of the org: by GitHub user id first, else by login. */
 async function memberFor(deps: AppDeps, orgId: string, author: string | null, authorId: number | null): Promise<WorkOwner | null> {
   const base = deps.dbh.db
@@ -230,9 +264,57 @@ export async function resolveWorkOwner(
 
   const opener = await openerOf(deps, repo.orgId, repo.fullName, n);
   if (opener) return { kind: "owner", owner: opener, issue, root };
-  if (!facts || facts.authorIsBot) return { kind: "none", issue, root };
-  const author = await memberFor(deps, repo.orgId, facts.author, facts.authorId);
-  return author ? { kind: "owner", owner: author, issue, root } : { kind: "none", issue, root };
+  const author = facts && !facts.authorIsBot ? await memberFor(deps, repo.orgId, facts.author, facts.authorId) : null;
+  if (author) return { kind: "owner", owner: author, issue, root };
+  const claimant =
+    (await claimantOf(deps, repo.orgId, repo.fullName, n)) ??
+    (issue.repo === root.repo && issue.number === root.number ? null : await claimantOf(deps, start.orgId, start.fullName, number));
+  return claimant ? { kind: "owner", owner: claimant, issue, root } : { kind: "none", issue, root };
+}
+
+export type ClaimResult =
+  | { kind: "unknown-repo" }
+  | { kind: "taken"; owner: WorkOwner }
+  | { kind: "yours"; resumed: number; needsToken: boolean };
+
+/**
+ * "Make it mine": the person takes on work that has no owner. Its waiting runs
+ * start again when they have a token; otherwise they wait for that token, as
+ * any work of theirs does.
+ */
+export async function claimWork(deps: AppDeps, person: WorkOwner, repo: string, number: number, log?: (msg: string) => void): Promise<ClaimResult> {
+  const db = deps.dbh.db;
+  const got = await resolveWorkOwner(deps, repo, number);
+  if (got.kind === "unknown-repo") return got;
+  if (got.kind === "owner" && got.owner.id !== person.id) return { kind: "taken", owner: got.owner };
+  // The person's say is in this org: a root in another one stays as it is.
+  const claimed = got.root.orgId === got.issue.orgId ? got.root : got.issue;
+  if (got.kind === "none") {
+    await db.insert(auditLog).values({
+      orgId: claimed.orgId,
+      actorUserId: person.id,
+      action: WORK_OWN,
+      target: `${claimed.repo}#${claimed.number}`,
+      payload: { via: "compass" },
+    });
+  }
+  // Every run of this work that was held for want of an owner is now theirs.
+  const { root, issue } = got;
+  await db
+    .update(tokenWaits)
+    .set({ userId: person.id, notifiedAt: new Date() })
+    .where(
+      and(
+        isNull(tokenWaits.userId),
+        eq(tokenWaits.orgId, issue.orgId),
+        or(
+          and(eq(tokenWaits.repo, issue.repo), eq(tokenWaits.issueNumber, issue.number)),
+          ...(root.issueId ? [eq(tokenWaits.rootIssueId, root.issueId)] : []),
+        ),
+      ),
+    );
+  if (!(await personalTokenMeta(deps, person.id)).set) return { kind: "yours", resumed: 0, needsToken: true };
+  return { kind: "yours", resumed: await resumeWaitsFor(deps, person.id, log), needsToken: false };
 }
 
 /* ------------------------------------ waiting work ------------------------------------ */

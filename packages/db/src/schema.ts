@@ -518,6 +518,14 @@ export const onboardingRuns = pgTable(
   (t) => [uniqueIndex("onboarding_step").on(t.repoId, t.step)],
 );
 
+/**
+ * Audit actions that say who took on work nobody owned, and who let it go
+ * (`target` is `owner/repo#n`). Written by Compass and by the worker when a
+ * person assigns themselves on GitHub; read by the API's work-owner.ts.
+ */
+export const WORK_OWN = "work.own";
+export const WORK_DISOWN = "work.disown";
+
 export const auditLog = pgTable(
   "audit_log",
   {

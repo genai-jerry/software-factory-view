@@ -163,6 +163,25 @@ describe("WorkItemPage waiting on the factory", () => {
     expect(await screen.findByText(/Started\. The factory is on it/)).toBeInTheDocument();
   });
 
+  it("says a fast-track run ran out of time, and tries again on request", async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path === "/api/epics/e35") return atIntake({ state: "factory:fast-track", labels: ["factory:fast-track"], running: null });
+      if (path === "/api/epics/e35/failed-run") {
+        return { failed: { runId: "r9", outOfTime: true, finishedAt: new Date(Date.now() - 3 * 3600_000).toISOString(), retrying: true, pullUrl: null } };
+      }
+      if (path.startsWith("/api/epics/e35/qa")) return { enabled: false, provider: null, model: null, budget: null, conversations: [] };
+      return {};
+    });
+    vi.mocked(api.post).mockResolvedValue({ role: "fasttrack" });
+    renderItem();
+    const banner = await screen.findByRole("status");
+    expect(banner).toHaveTextContent("The last run ran out of time 3 hours ago. The factory tries again by itself.");
+    expect(within(banner).getByRole("link", { name: "See the run" })).toHaveAttribute("href", "/runs/r9");
+    await userEvent.click(within(banner).getByRole("button", { name: "Try again now" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith("/api/epics/e35/start"));
+    expect(await screen.findByText(/Started\. The factory is on it/)).toBeInTheDocument();
+  });
+
   it("stays quiet while a run is live, and says the plan is being written now", async () => {
     vi.mocked(api.get).mockImplementation(async (path: string) => {
       if (path === "/api/epics/e35") return atIntake({ inStateSince: new Date(Date.now() - 40 * 60_000).toISOString(), running: { role: "intake", runId: "r1" } });

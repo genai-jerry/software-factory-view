@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { CredentialStore, loadConfig } from "@console/core";
-import { auditLog, estates, issues, memberships, orgs, repos, sessions, users } from "@console/db";
+import { auditLog, estates, issues, memberships, orgs, pullRequests, repos, sessions, users } from "@console/db";
 import { eq } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -129,6 +129,42 @@ describe("POST /api/epics/:id/start", () => {
     const waits = await app.inject({ method: "POST", url: `/api/epics/${gate.id}/start`, headers, payload: {} });
     expect(waits.statusCode).toBe(409);
     expect(calls.filter((c) => c.url === `${ORCH}/dispatch`)).toHaveLength(0);
+  });
+
+  it("tries a failed fast-track run again, and only a failed one with no pull request", async () => {
+    const epic = await epicAt(130, "factory:fast-track", ["factory:fast-track"]);
+    const run = (outcome: string, n: number, error = "") => ({ id: `r${n}`, role: "fasttrack", outcome, error, started_at: `2026-12-28T1${n}:00:00Z`, finished_at: `2026-12-28T1${n}:45:00Z` });
+    let runs = [run("timeout", 1)];
+    const dispatched: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith(`${ORCH}/runs?`)) return Response.json(runs);
+      if (String(url) === `${ORCH}/dispatch`) {
+        dispatched.push(JSON.parse(String(init?.body)));
+        return Response.json({ queued: true, dispatch_id: "d-2" });
+      }
+      return new Response("Not Found", { status: 404 });
+    }));
+    const failed = async () => (await app.inject({ method: "GET", url: `/api/epics/${epic.id}/failed-run`, headers })).json().failed;
+    const start = () => app.inject({ method: "POST", url: `/api/epics/${epic.id}/start`, headers, payload: {} });
+
+    expect(await failed()).toEqual({ runId: "r1", outOfTime: true, finishedAt: "2026-12-28T11:45:00.000Z", retrying: true, pullUrl: null });
+    expect((await start()).json()).toMatchObject({ role: "fasttrack" });
+    expect(dispatched).toEqual([expect.objectContaining({ role: "fasttrack", issue: 130 })]);
+
+    runs = [run("timeout", 3), run("error", 2, "Claude exited 1."), run("timeout", 1)];
+    expect(await failed()).toMatchObject({ runId: "r3", retrying: false });
+    runs = [run("error", 3, "Interrupted: the orchestrator restarted"), run("error", 2), run("timeout", 1)];
+    expect(await failed()).toMatchObject({ outOfTime: false, retrying: true });
+
+    runs = [run("success", 4), run("timeout", 1)];
+    expect(await failed()).toBeNull();
+    expect((await start()).statusCode).toBe(409);
+
+    runs = [run("timeout", 1)];
+    await deps.dbh.db.insert(pullRequests).values({ orgId: id.org!, repoId: id.repo!, ghNodeId: "PR131", number: 131, title: "Fix", issueNumber: 130, headRef: "factory/130-fix", baseRef: "staging", state: "open", htmlUrl: "https://gh.invalid/pr/131", ghUpdatedAt: new Date() });
+    expect(await failed()).toMatchObject({ retrying: false, pullUrl: "https://gh.invalid/pr/131" });
+    expect((await start()).statusCode).toBe(409);
+    expect(dispatched).toHaveLength(1);
   });
 
   it("reports the epic's quiet time and live run on the item", async () => {

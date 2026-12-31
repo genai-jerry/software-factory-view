@@ -36,7 +36,8 @@ import type { FastifyInstance } from "fastify";
 import { requireAuth, userClient, type AppDeps } from "../context.js";
 import { githubMessage, postComment } from "../gh-write.js";
 import { loadApproversForGate, repoApprovers } from "../start-gate.js";
-import { ROLE_FOR_STATE, startFactoryRole } from "../start-role.js";
+import { fetchOrchestratorRuns } from "../orchestrator-dispatch.js";
+import { FAST_TRACK_STATE, ROLE_FOR_STATE, lastFailedRun, startFactoryRole } from "../start-role.js";
 import { countQuestionEntries } from "../threads.js";
 import { renderMarkdown } from "../render.js";
 import { loadEpic } from "./read.js";
@@ -263,7 +264,27 @@ export function registerGateRoutes(app: FastifyInstance, deps: AppDeps): void {
     },
   );
 
-  /** Request changes: by factory semantics, an ordinary comment. */
+  /**
+   * The item's last run, when it failed and nothing has happened since: the
+   * page says so instead of looking busy. Only at states where a run is what
+   * the item waits for; a held item shows the factory's questions instead.
+   */
+  app.get<{ Params: { id: string } }>("/api/epics/:id/failed-run", async (req, reply) => {
+    const ctx = await requireAuth(deps, req, reply);
+    if (!ctx) return;
+    const found = await loadEpic(deps, ctx, req.params.id);
+    if (!found) return reply.code(404).send({ error: "epic not found" });
+    const { epic, repo } = found;
+    const state = epic.factoryState ?? "";
+    const waitsOnRun = state === FAST_TRACK_STATE || state in ROLE_FOR_STATE;
+    if (epic.state !== "open" || !waitsOnRun || epic.labels.includes(IN_PROGRESS_LABEL) || epic.labels.includes("factory:blocked")) return { failed: null };
+    const got = await fetchOrchestratorRuns(deps.cfg, { repo: repo.fullName, issue: epic.number });
+    const failed = "error" in got ? null : lastFailedRun(got.runs);
+    if (!failed) return { failed: null };
+    const pull = state === FAST_TRACK_STATE ? await openPullFor(db, repo.id, epic.number) : null;
+    return { failed: { ...failed, retrying: failed.retrying && !pull, pullUrl: pull } };
+  });
+
   /**
    * Start the role the factory should already be running on this epic. For
    * the states that wait on the factory, not a person: an epic sitting there
@@ -276,9 +297,16 @@ export function registerGateRoutes(app: FastifyInstance, deps: AppDeps): void {
     const found = await loadEpic(deps, ctx, req.params.id);
     if (!found) return reply.code(404).send({ error: "epic not found" });
     const { epic, repo } = found;
-    const role = epic.state === "open" ? ROLE_FOR_STATE[epic.factoryState ?? ""] : undefined;
+    const fast = epic.factoryState === FAST_TRACK_STATE;
+    const role = epic.state !== "open" ? undefined : fast ? "fasttrack" : ROLE_FOR_STATE[epic.factoryState ?? ""];
     if (!role) return reply.code(409).send({ error: "nothing waits on the factory at this state" });
     if (epic.labels.includes(IN_PROGRESS_LABEL)) return reply.code(409).send({ error: "a factory run is already live on this item" });
+    if (fast) {
+      if (await openPullFor(db, repo.id, epic.number)) return reply.code(409).send({ error: "this work already has an open pull request" });
+      const past = await fetchOrchestratorRuns(deps.cfg, { repo: repo.fullName, issue: epic.number });
+      if ("error" in past) return reply.code(502).send({ error: past.error });
+      if (!lastFailedRun(past.runs)) return reply.code(409).send({ error: "its last run did not fail, so there is nothing to try again" });
+    }
     const [owner, name] = repo.fullName.split("/") as [string, string];
     const got = await startFactoryRole(deps, { orgId: repo.orgId, estateId: repo.estateId, owner, repo: name, issue: epic.number, role });
     if (got.dispatchError) return reply.code(502).send({ error: got.dispatchError });
@@ -292,6 +320,7 @@ export function registerGateRoutes(app: FastifyInstance, deps: AppDeps): void {
     return { role, dispatchId: got.dispatchId ?? null };
   });
 
+  /** Request changes: by factory semantics, an ordinary comment. */
   app.post<{ Params: { id: string }; Body: { body: string } }>("/api/epics/:id/gate/request-changes", async (req, reply) => {
     const ctx = await requireAuth(deps, req, reply);
     if (!ctx) return;
@@ -603,4 +632,16 @@ function prDto(pr: typeof pullRequests.$inferSelect) {
     baseRef: pr.baseRef,
     htmlUrl: pr.htmlUrl,
   };
+}
+
+/** The open pull request the factory made for this issue, as a link, if there is one. */
+async function openPullFor(db: Db, repoId: string, issueNumber: number): Promise<string | null> {
+  const row = (
+    await db
+      .select({ url: pullRequests.htmlUrl })
+      .from(pullRequests)
+      .where(and(eq(pullRequests.repoId, repoId), eq(pullRequests.issueNumber, issueNumber), eq(pullRequests.state, "open")))
+      .limit(1)
+  )[0];
+  return row?.url ?? null;
 }

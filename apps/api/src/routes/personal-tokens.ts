@@ -1,7 +1,7 @@
 import { tokenWaits, users } from "@console/db";
 import { and, desc, eq, inArray, or } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { requireAuth, type AppDeps } from "../context.js";
+import { canWrite, orgRole, requireAuth, type AppDeps } from "../context.js";
 import {
   askOwner,
   checkTokenShape,
@@ -11,7 +11,8 @@ import {
   removePersonalToken,
   savePersonalToken,
 } from "../personal-token.js";
-import { clearWait, recordWait, resolveWorkOwner, resumeWaitsFor, waitMessage, waitsFor, type LiveIssueReader } from "../work-owner.js";
+import { loadIssue } from "./read.js";
+import { claimWork, clearWait, recordWait, resolveWorkOwner, resumeWaitsFor, waitMessage, waitsFor, type LiveIssueReader } from "../work-owner.js";
 
 /**
  * Personal subscription tokens: each person's own token (Your token), the
@@ -94,6 +95,22 @@ export function registerPersonalTokenRoutes(app: FastifyInstance, deps: AppDeps,
         you: row.userId === ctx.userId,
       },
     };
+  });
+
+  /** "Make it mine": take on work that has no owner, on my own subscription. */
+  app.post<{ Params: { id: string } }>("/api/epics/:id/own", async (req, reply) => {
+    const ctx = await requireAuth(deps, req, reply);
+    if (!ctx) return;
+    const found = await loadIssue(deps, ctx, req.params.id);
+    if (!found) return reply.code(404).send({ error: "work not found" });
+    const { issue, repo } = found;
+    if (!canWrite(await orgRole(deps, ctx, repo.orgId))) return reply.code(403).send({ error: "viewers can read this work but not take it on" });
+    if (issue.state !== "open") return reply.code(409).send({ error: "this work is closed" });
+    const me = (await db.select({ id: users.id, login: users.login, name: users.name }).from(users).where(eq(users.id, ctx.userId)).limit(1))[0]!;
+    const got = await claimWork(deps, me, repo.fullName, issue.number, (msg) => req.log.warn(msg));
+    if (got.kind === "unknown-repo") return reply.code(404).send({ error: "unknown repository" });
+    if (got.kind === "taken") return reply.code(409).send({ error: `${displayName(got.owner)} already owns this work` });
+    return { resumed: got.resumed, needsToken: got.needsToken };
   });
 
   /** The orchestrator's credential: the dispatch token it was given, as on its other routes. */
