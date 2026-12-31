@@ -1895,6 +1895,7 @@ a.chip-link:hover { text-decoration: underline; }
   .planner-grid .planner-row-tap td { height: var(--target); }
   .planner-tabs .tablist { flex-wrap: wrap; overflow-x: visible; }
   .planner-filters-button { min-height: var(--target); }
+  .planner-grid th .planner-filter { min-height: var(--target); }
   .planner-sheet-filter { margin: 0 0 1.25rem; display: flex; flex-direction: column; gap: 0.5rem; align-items: flex-start; }
   .planner-sheet-filter h3 { margin: 0; font-size: 1rem; }
   .planner-sheet-filter .planner-values label { min-height: var(--target); }
