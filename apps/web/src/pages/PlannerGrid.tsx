@@ -16,11 +16,13 @@ import {
   canWritePlanner,
   commentCellText,
   formatReportedOn,
-  plannerStatusLabel,
+  itemStatusLabel,
+  itemStatuses,
   plannerTabs,
   selectedTab,
   type PlannerTab,
 } from "../lib/planner.js";
+import { WorkCell } from "./PlannerStart.js";
 import {
   anyFilter,
   clearHeader,
@@ -76,8 +78,8 @@ import type { PlannerItem, PlannerKind, PlannerListPage, PlannerPriority, Planne
  * the screen across the line redraws the grid, which drops an open cell edit.
  */
 
-/** The grid's columns, in the sheet's order. */
-export const PLANNER_COLUMNS = ["No", "Reported issue", "Kind", "Reported by", "Reported", "Priority", "Status", "Comments"] as const;
+/** The grid's columns, in the sheet's order. Work is Compass's own; it sits by the title so it shows without scrolling sideways. */
+export const PLANNER_COLUMNS = ["No", "Reported issue", "Work", "Kind", "Reported by", "Reported", "Priority", "Status", "Comments"] as const;
 
 /** The columns under 1024px (spec "Phone grid"). */
 export const PHONE_COLUMNS = ["No", "Reported issue", "Priority", "Status"] as const;
@@ -89,7 +91,7 @@ const SHEET_FILTERS: Array<{ key: HeaderFilterKey; column: string }> = [
   { key: "reported", column: "Reported" },
 ];
 
-/** The header filter each column carries; No, Reported issue and Comments have none (the search box covers the last two). */
+/** The header filter each column carries; No, Reported issue, Work and Comments have none (the search box covers Reported issue and Comments). */
 const COLUMN_FILTER: Partial<Record<(typeof PLANNER_COLUMNS)[number], HeaderFilterKey>> = {
   Kind: "kind",
   "Reported by": "by",
@@ -324,7 +326,7 @@ export function PlannerGrid({
  * it can still be unticked.
  */
 function optionsFor(key: Exclude<HeaderFilterKey, "reported">, reporters: string[], pickedBy: string[]): Array<{ code: string; label: string }> {
-  if (key === "status") return [...PLANNER_STATUSES];
+  if (key === "status") return PLANNER_STATUSES.map((s) => (s.code === "shaping" ? { ...s, label: "Shaping or investigating" } : s));
   if (key === "kind") return [...PLANNER_KINDS];
   if (key === "priority") return [...PLANNER_PRIORITIES];
   const names = [...reporters, ...pickedBy.filter((n) => !reporters.includes(n))];
@@ -785,7 +787,7 @@ function GridRow({
         <td className="planner-priority-cell">
           <span className={`planner-priority planner-priority-${row.priority}`}>{PLANNER_PRIORITY_LABEL[row.priority]}</span>
         </td>
-        <td className="planner-status-cell">{plannerStatusLabel(row.status)}</td>
+        <td className="planner-status-cell">{itemStatusLabel(row)}</td>
       </tr>
     );
   }
@@ -805,6 +807,9 @@ function GridRow({
       </td>
       <td className="planner-issue">{writer ? <TitleCell row={row} onSaved={onSaved} /> : <Link to={to}>{row.title}</Link>}</td>
       <td>
+        <WorkCell item={row} writer={writer} />
+      </td>
+      <td>
         {writer ? (
           <PickerCell row={row} label="Kind" value={row.kind} options={PLANNER_KINDS} change={(kind) => ({ kind })} onSaved={onSaved} />
         ) : (
@@ -822,9 +827,9 @@ function GridRow({
       </td>
       <td>
         {writer ? (
-          <PickerCell row={row} label="Status" value={row.status} options={PLANNER_STATUSES} change={(status) => ({ status })} onSaved={onSaved} />
+          <PickerCell row={row} label="Status" value={row.status} options={itemStatuses(row)} change={(status) => ({ status })} onSaved={onSaved} />
         ) : (
-          plannerStatusLabel(row.status)
+          itemStatusLabel(row)
         )}
       </td>
       <td className="planner-comments">

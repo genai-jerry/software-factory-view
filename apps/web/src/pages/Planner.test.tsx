@@ -157,11 +157,11 @@ describe("Planner page", () => {
     renderAt("/planner");
     await screen.findByRole("table");
     const heads = within(grid()).getAllByRole("columnheader").map((h) => h.textContent);
-    expect(heads).toEqual(["No", "Reported issue", "Kind", "Reported by", "Reported", "Priority", "Status", "Comments"]);
+    expect(heads).toEqual(["No", "Reported issue", "Work", "Kind", "Reported by", "Reported", "Priority", "Status", "Comments"]);
     expect(vi.mocked(api.get)).toHaveBeenCalledWith("/api/planner?page=1");
     const rows = bodyRows();
     expect(rows).toHaveLength(3);
-    expect(rows[0]).toEqual(["21", "Not Interested prospect being called", "Bug", "Uability", "16 Nov 2026", "High", "New", ""]);
+    expect(rows[0]).toEqual(["21", "Not Interested prospect being called", "InvestigateShape", "Bug", "Uability", "16 Nov 2026", "High", "New", ""]);
     expect(rows.map((r) => r[1])).toContain("Which leads count as booked?");
     expect(screen.queryByText("Discrepancy in call status marking")).not.toBeInTheDocument();
     // The grouped list, the status select, the sort tabs and Add item are gone (image 2).
@@ -263,9 +263,9 @@ describe("Planner page", () => {
     renderAt("/planner");
     await screen.findByText("Person comments");
     const [person, imported, none] = bodyRows();
-    expect(person![7]).toBe("18 Nov 2026 — Seen again on the 18th+2");
-    expect(imported![7]).toBe("15-Dec: Seems like a bug in our system.");
-    expect(none![7]).toBe("");
+    expect(person![8]).toBe("18 Nov 2026 — Seen again on the 18th+2");
+    expect(imported![8]).toBe("15-Dec: Seems like a bug in our system.");
+    expect(none![8]).toBe("");
   });
 
   it("opens the side panel from the Comments cell or the No cell, keeping the tab", async () => {
@@ -300,7 +300,7 @@ describe("Planner page", () => {
     const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
     await userEvent.type(await within(sheet).findByLabelText("Comment"), "Called the lead back");
     await userEvent.click(within(sheet).getByRole("button", { name: "Add comment" }));
-    await waitFor(() => expect(bodyRows()[0]![7]).toBe("31 Dec 2026 — Called the lead back"));
+    await waitFor(() => expect(bodyRows()[0]![8]).toBe("31 Dec 2026 — Called the lead back"));
   });
 
   it("lists an item under its new area's tab after the panel moves it", async () => {
@@ -524,7 +524,7 @@ describe("Planner header filters (epic #252, Task 5)", () => {
     expect(status).toHaveAttribute("aria-expanded", "true");
     const pop = screen.getByRole("dialog", { name: "Filter by Status" });
     const labels = within(pop).getAllByRole("checkbox").map((c) => c.parentElement?.textContent);
-    expect(labels).toEqual(["New", "Shaping", "In progress", "Needs confirmation", "Closed"]);
+    expect(labels).toEqual(["New", "Shaping or investigating", "In progress", "Needs confirmation", "Closed"]);
     await userEvent.click(within(pop).getByRole("checkbox", { name: "New" }));
     await userEvent.click(within(screen.getByRole("dialog", { name: "Filter by Status" })).getByRole("checkbox", { name: "Closed" }));
     await waitFor(() => expect(address()).toBe("/planner?status=new&status=closed"));
@@ -746,14 +746,14 @@ describe("Planner import screen", () => {
     expect(await screen.findByRole("button", { name: "Discrepancy in call status marking" })).toBeInTheDocument();
     const added = bodyRows().find((r) => r[1] === "Discrepancy in call status marking")!;
     expect(added[0]).toBe("20");
-    expect(added[4]).toBe("16 Nov 2026");
-    expect(added[7]).toBe("17-Nov: called again+1");
+    expect(added[5]).toBe("16 Nov 2026");
+    expect(added[8]).toBe("17-Nov: called again+1");
     expect(screen.getByRole("button", { name: "Not Interested prospect being called" })).toBeInTheDocument();
   });
 });
 
 /**
- * Task 8: "Shape this" on an idea or a query, "Investigate this" on a bug,
+ * Task 8: "Shape this" and "Investigate this" on every item,
  * for writers only. The repository picker puts the item's project first; a
  * 409 asks before a second conversation takes the link; the item shows who
  * started its conversation and opens it only for that person.
@@ -793,20 +793,21 @@ describe("Planner page — Shape this and Investigate this", () => {
     );
   }
 
-  it("offers Investigate this on a bug and Shape this on an idea or a query", async () => {
+  it("offers both on every item, Investigate first on a bug and Shape first on an idea or a query", async () => {
     serve(open);
     const { unmount } = renderWithShape("/planner/i1");
     const sheet = await screen.findByRole("dialog", { name: open.title });
-    expect(await within(sheet).findByRole("button", { name: "Investigate this" })).toBeInTheDocument();
-    expect(within(sheet).queryByRole("button", { name: "Shape this" })).not.toBeInTheDocument();
+    const startNames = (s: HTMLElement) => within(s).getAllByRole("button", { name: /this$/ }).map((b) => b.textContent);
+    await within(sheet).findByRole("button", { name: "Investigate this" });
+    expect(startNames(sheet)).toEqual(["Investigate this", "Shape this"]);
     unmount();
 
     for (const it of [loose, query]) {
       serve(it);
       const r = renderWithShape(`/planner/${it.id}`);
       const s = await screen.findByRole("dialog", { name: it.title });
-      expect(await within(s).findByRole("button", { name: "Shape this" })).toBeInTheDocument();
-      expect(within(s).queryByRole("button", { name: "Investigate this" })).not.toBeInTheDocument();
+      await within(s).findByRole("button", { name: "Shape this" });
+      expect(startNames(s)).toEqual(["Shape this", "Investigate this"]);
       r.unmount();
     }
   });
@@ -834,7 +835,7 @@ describe("Planner page — Shape this and Investigate this", () => {
 
     await userEvent.selectOptions(pick, "r2");
     await userEvent.click(within(sheet).getByRole("button", { name: "Investigate this" }));
-    expect(api.post).toHaveBeenCalledWith("/api/shape", { plannerItemId: "i1", repoId: "r2" });
+    expect(api.post).toHaveBeenCalledWith("/api/shape", { plannerItemId: "i1", kind: "investigate", repoId: "r2" });
     expect(await screen.findByText("Investigation open")).toBeInTheDocument();
   });
 
@@ -849,10 +850,33 @@ describe("Planner page — Shape this and Investigate this", () => {
     await within(sheet).findByLabelText("Which product");
     await userEvent.click(within(sheet).getByRole("button", { name: "Shape this" }));
     expect(await within(sheet).findByText("Asha already started a conversation on this item: Dark theme.")).toBeInTheDocument();
-    expect(api.post).toHaveBeenLastCalledWith("/api/shape", { plannerItemId: "i3", repoId: "r9" });
+    expect(api.post).toHaveBeenLastCalledWith("/api/shape", { plannerItemId: "i3", kind: "shape", repoId: "r9" });
 
     await userEvent.click(within(sheet).getByRole("button", { name: "Start a new one" }));
-    expect(api.post).toHaveBeenLastCalledWith("/api/shape", { plannerItemId: "i3", repoId: "r9", replace: true });
+    expect(api.post).toHaveBeenLastCalledWith("/api/shape", { plannerItemId: "i3", kind: "shape", repoId: "r9", replace: true });
+    expect(await screen.findByText("Shape conversation open")).toBeInTheDocument();
+  });
+
+  it("starts either lane from the row itself, whatever the item's kind", async () => {
+    vi.mocked(api.post).mockResolvedValue({ id: "c9" });
+    serve(open);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/planner"]}>
+          <Routes>
+            <Route path="/planner" element={<PlannerPage />} />
+            <Route path="/shape/:id" element={<p>Shape conversation open</p>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    // A bug, shaped: the kind orders the buttons, it does not decide.
+    await userEvent.click(await screen.findByRole("button", { name: `Shape: ${open.title}` }));
+    const sheet = await screen.findByRole("dialog", { name: `Shape: ${open.title}` });
+    await within(sheet).findByLabelText("Which product");
+    await userEvent.click(within(sheet).getByRole("button", { name: "Shape this" }));
+    expect(api.post).toHaveBeenCalledWith("/api/shape", { plannerItemId: "i1", kind: "shape", projectId: "p1" });
     expect(await screen.findByText("Shape conversation open")).toBeInTheDocument();
   });
 
@@ -970,7 +994,7 @@ describe("Planner grid — editing in place", () => {
     await screen.findByRole("table");
     await userEvent.selectOptions(within(rowOf("Not Interested prospect being called")).getByRole("combobox", { name: "Priority" }), "urgent");
     expect(api.patch).toHaveBeenCalledWith("/api/planner/i1", { priority: "urgent" });
-    await waitFor(() => expect(bodyRows()[0]![5]).toBe("Urgent"));
+    await waitFor(() => expect(bodyRows()[0]![6]).toBe("Urgent"));
   });
 
   it("saves a kind picked in place at once", async () => {
@@ -979,7 +1003,7 @@ describe("Planner grid — editing in place", () => {
     await screen.findByRole("table");
     await userEvent.selectOptions(within(rowOf("Not Interested prospect being called")).getByRole("combobox", { name: "Kind" }), "query");
     expect(api.patch).toHaveBeenCalledWith("/api/planner/i1", { kind: "query" });
-    await waitFor(() => expect(bodyRows()[0]![2]).toBe("Query"));
+    await waitFor(() => expect(bodyRows()[0]![3]).toBe("Query"));
   });
 
   it("changes the status in place through the panel's status route, and the panel shows its log line", async () => {
@@ -1003,7 +1027,7 @@ describe("Planner grid — editing in place", () => {
     await userEvent.selectOptions(within(rowOf("Not Interested prospect being called")).getByRole("combobox", { name: "Status" }), "shaping");
     expect(api.post).toHaveBeenCalledWith("/api/planner/i1/status", { status: "shaping" });
     expect(api.patch).not.toHaveBeenCalled();
-    await waitFor(() => expect(bodyRows()[0]![6]).toBe("Shaping"));
+    await waitFor(() => expect(bodyRows()[0]![7]).toBe("Shaping"));
     await userEvent.click(within(rowOf("Not Interested prospect being called")).getByRole("link", { name: "Open number 21" }));
     const sheet = await screen.findByRole("dialog", { name: "Not Interested prospect being called" });
     expect(await within(sheet).findByText("Status: New → Shaping")).toBeInTheDocument();
@@ -1014,9 +1038,9 @@ describe("Planner grid — editing in place", () => {
     vi.mocked(api.patch).mockResolvedValue({ item: { ...open, priority: "low" } });
     renderAt("/planner");
     await screen.findByRole("table");
-    expect(bodyRows()[0]![3]).toBe("Uability");
+    expect(bodyRows()[0]![4]).toBe("Uability");
     await userEvent.selectOptions(within(rowOf("Not Interested prospect being called")).getByRole("combobox", { name: "Priority" }), "low");
-    await waitFor(() => expect(bodyRows()[0]![5]).toBe("Low"));
+    await waitFor(() => expect(bodyRows()[0]![6]).toBe("Low"));
   });
 
   it("puts the previous value back and says why when a save is refused", async () => {
@@ -1046,7 +1070,7 @@ describe("Planner grid — editing in place", () => {
     expect(within(body!).queryByRole("combobox")).not.toBeInTheDocument();
     expect(within(body!).queryByRole("button")).not.toBeInTheDocument();
     expect(within(body!).queryByRole("textbox")).not.toBeInTheDocument();
-    expect(bodyRows()[0]).toEqual(["21", "Not Interested prospect being called", "Bug", "Uability", "16 Nov 2026", "High", "New", ""]);
+    expect(bodyRows()[0]).toEqual(["21", "Not Interested prospect being called", "", "Bug", "Uability", "16 Nov 2026", "High", "New", ""]);
   });
 });
 
@@ -1089,7 +1113,7 @@ describe("Planner grid — entry rows", () => {
     await userEvent.type(box, "  Callback reminders for no-shows  {Enter}");
     expect(api.post).toHaveBeenCalledWith("/api/planner", { orgId: "o1", title: "Callback reminders for no-shows", kind: "idea", area: "" });
     await waitFor(() => expect(bodyRows()[0]![1]).toBe("Callback reminders for no-shows"));
-    expect(bodyRows()[0]).toEqual(["1", "Callback reminders for no-shows", "Idea", "Asha", "31 Dec 2026", "Medium", "New", ""]);
+    expect(bodyRows()[0]).toEqual(["1", "Callback reminders for no-shows", "ShapeInvestigate", "Idea", "Asha", "31 Dec 2026", "Medium", "New", ""]);
     expect(top()).toHaveValue("");
     // The refetched list carries it too; it is shown once, where it was typed.
     await waitFor(() => expect(vi.mocked(api.get).mock.calls.filter((c) => (c[0] as string).startsWith("/api/planner?")).length).toBeGreaterThan(1));
@@ -1098,7 +1122,7 @@ describe("Planner grid — entry rows", () => {
     const [head] = within(grid()).getAllByRole("rowgroup");
     const headRows = within(head!).getAllByRole("row");
     expect(within(headRows[0]!).getByRole("textbox")).toBe(top());
-    expect(within(headRows[1]!).getAllByRole("columnheader")).toHaveLength(8);
+    expect(within(headRows[1]!).getAllByRole("columnheader")).toHaveLength(9);
   });
 
   it("adds from the bottom row and keeps the new row at the bottom", async () => {
@@ -1251,7 +1275,7 @@ describe("Planner grid — under 1024px", () => {
     await screen.findByRole("table");
     expect(within(grid()).getAllByRole("columnheader")).toHaveLength(4);
     act(() => setWidth(1024));
-    await waitFor(() => expect(within(grid()).getAllByRole("columnheader")).toHaveLength(8));
+    await waitFor(() => expect(within(grid()).getAllByRole("columnheader")).toHaveLength(9));
     expect(screen.getByRole("textbox", { name: "New issue at the top" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Filters" })).toBeNull();
   });
@@ -1265,5 +1289,42 @@ describe("Planner grid — under 1024px", () => {
     act(() => setWidth(360));
     await waitFor(() => expect(within(grid()).getAllByRole("columnheader")).toHaveLength(4));
     expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull();
+  });
+});
+
+describe("Planner grid — the Work column", () => {
+  function serveRow(over: Partial<PlannerRow>) {
+    vi.mocked(api.get).mockImplementation(async () => {
+      const list = listFor([], role);
+      return { ...list, rows: list.rows.map((r) => (r.title === open.title ? { ...r, ...over } : r)) };
+    });
+  }
+
+  it("links the item to its investigation and issue, and says Investigating", async () => {
+    serveRow({
+      status: "shaping",
+      conversation: { id: "c5", kind: "investigate", title: "Why?", startedBy: "Asha", mine: false },
+      issue: { url: "https://github.com/acme/beacon-api/issues/62", number: 62, repo: "acme/beacon-api" },
+    });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    const r = within(rowOf(open.title));
+    expect(r.getByRole("link", { name: "Open investigation" })).toHaveAttribute("href", "/investigate/c5");
+    expect(r.getByRole("link", { name: "Issue" })).toHaveAttribute("href", "https://github.com/acme/beacon-api/issues/62");
+    expect(r.queryByRole("button", { name: /^(Shape|Investigate): / })).toBeNull();
+    expect(within(r.getByLabelText("Status")).getByRole("option", { name: "Investigating" })).toBeInTheDocument();
+  });
+
+  it("offers no start on a closed item, or to a viewer", async () => {
+    serveRow({ status: "closed" });
+    const first = renderAt("/planner");
+    await screen.findByRole("table");
+    expect(within(rowOf(open.title)).queryByRole("button", { name: /^(Shape|Investigate): / })).toBeNull();
+    first.unmount();
+    role = "viewer";
+    serveRow({});
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(screen.queryByRole("button", { name: /^(Shape|Investigate): / })).toBeNull();
   });
 });

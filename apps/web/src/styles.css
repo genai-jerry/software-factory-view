@@ -1845,7 +1845,7 @@ a.chip-link:hover { text-decoration: underline; }
 .planner-grid-wrap { border: 1px solid var(--border); border-radius: var(--radius); max-height: 75vh; overflow-y: auto; }
 .planner-grid { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 .planner-grid th { position: sticky; top: 0; z-index: 1; background: var(--bg-raised); text-align: left; font-weight: 600; white-space: nowrap; }
-.planner-grid th, .planner-grid td { padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--border); white-space: nowrap; vertical-align: top; }
+.planner-grid th, .planner-grid td { padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--border); white-space: nowrap; vertical-align: middle; }
 .planner-grid tbody tr:hover { background: var(--bg-raised); }
 .planner-grid td a { color: inherit; }
 .planner-grid .planner-no { text-align: right; width: 3.5rem; }
@@ -1855,9 +1855,12 @@ a.chip-link:hover { text-decoration: underline; }
 .planner-grid .planner-cell-button { all: unset; cursor: text; display: block; overflow: hidden; text-overflow: ellipsis; }
 .planner-grid .planner-cell-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .planner-grid .planner-cell-input { width: 100%; min-width: 16rem; font: inherit; font-weight: 400; }
-.planner-grid .planner-cell-select { font: inherit; background: transparent; color: inherit; border: 1px solid transparent; padding: 0.1rem 0.2rem; }
+.planner-grid .planner-cell-select { width: auto; min-height: 2rem; margin: 0; font: inherit; background: transparent; color: inherit; border: 1px solid transparent; padding: 0.1rem 0.2rem; }
 .planner-grid .planner-cell-select:hover, .planner-grid .planner-cell-select:focus { border-color: var(--border); }
 .planner-grid .planner-cell-error { font-size: 0.8rem; font-weight: 400; white-space: normal; }
+.planner-work { display: inline-flex; gap: 0.6rem; }
+.planner-grid .planner-work a { text-decoration: underline; }
+.planner-work button { min-height: 2rem; font-size: 0.85rem; padding: 0.1rem 0.5rem; }
 /* Header filters (epic #252, Task 5): the header text is the button; a filled marker shows an active filter. */
 .planner-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; margin: 0.75rem 0; }
 .planner-search { display: flex; flex-direction: column; gap: 0.25rem; min-width: min(100%, 22rem); }

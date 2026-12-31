@@ -1,4 +1,4 @@
-import type { PlannerKind, PlannerListPage, PlannerPriority, PlannerRow, PlannerStatus } from "../types.js";
+import type { PlannerItem, PlannerKind, PlannerListPage, PlannerPriority, PlannerRow, PlannerStatus } from "../types.js";
 
 /**
  * Planner words (epic #210, design "Data model"). The API sends codes; the
@@ -21,6 +21,25 @@ export const PLANNER_STATUSES: ReadonlyArray<{ code: PlannerStatus; label: strin
 
 export function plannerStatusLabel(code: string): string {
   return PLANNER_STATUSES.find((s) => s.code === code)?.label ?? code;
+}
+
+/**
+ * An item's status in words. An item whose conversation is an investigation
+ * reads "Investigating" where a shaped one reads "Shaping"; both are the one
+ * stored status `shaping`.
+ */
+export function itemStatusLabel(item: Pick<PlannerItem, "status" | "conversation">): string {
+  return item.status === "shaping" && item.conversation?.kind === "investigate" ? "Investigating" : plannerStatusLabel(item.status);
+}
+
+/** The status picker's choices for one item, worded the same way. */
+export function itemStatuses(item: Pick<PlannerItem, "conversation">): Array<{ code: PlannerStatus; label: string }> {
+  return PLANNER_STATUSES.map((s) => ({ code: s.code, label: itemStatusLabel({ ...item, status: s.code }) }));
+}
+
+/** The page of a conversation started from an item. */
+export function conversationPath(c: { id: string; kind: "shape" | "investigate" }): string {
+  return `/${c.kind === "investigate" ? "investigate" : "shape"}/${c.id}`;
 }
 
 /** One area tab over the grid (epic #252, design D2): All, an area by name, or No area. */
