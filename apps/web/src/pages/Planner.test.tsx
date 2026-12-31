@@ -1049,3 +1049,125 @@ describe("Planner grid — editing in place", () => {
     expect(bodyRows()[0]).toEqual(["21", "Not Interested prospect being called", "Bug", "Uability", "16 Nov 2026", "High", "New", ""]);
   });
 });
+
+/**
+ * Entry rows (epic #252, Task 7): a blank row above the header and one below
+ * the last row, for writers only. Enter with a title creates an Idea in the
+ * open tab's area; the new row stays where it was typed until the tab, a
+ * filter or the page changes; Esc and an empty Enter send nothing; a refused
+ * create keeps the text and says why.
+ */
+describe("Planner grid — entry rows", () => {
+  const typed = item({ id: "n1", title: "Callback reminders for no-shows", kind: "idea", priority: "medium", status: "new", area: "", projectId: null, projectName: null, reportedBy: "Asha", reportedOn: "2026-12-31", sheetNumber: "1" });
+  const top = () => screen.getByRole("textbox", { name: "New issue at the top" });
+  const bottom = () => screen.getByRole("textbox", { name: "New issue at the bottom" });
+
+  /** The list answers the created item too once it exists, as the server would after a reload. */
+  function serveWithCreated() {
+    let created = false;
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname === "/api/planner") {
+        const l = listFor(url.searchParams.getAll("status"), role, areaOf(url));
+        if (created && areaOf(url) === null) l.rows.unshift({ ...typed, commentLines: 0, latestComment: null });
+        return l;
+      }
+      return {};
+    });
+    vi.mocked(api.post).mockImplementation(async (_p: string, body: unknown) => {
+      created = true;
+      return { item: { ...typed, title: (body as { title: string }).title } };
+    });
+  }
+
+  it("adds an Idea from the top row on Enter, keeps it at the top and shows a fresh entry row", async () => {
+    serveWithCreated();
+    renderAt("/planner");
+    await screen.findByRole("table");
+    const box = top();
+    expect(box).toHaveAttribute("placeholder", "Type a new issue and press Enter");
+    await userEvent.type(box, "  Callback reminders for no-shows  {Enter}");
+    expect(api.post).toHaveBeenCalledWith("/api/planner", { orgId: "o1", title: "Callback reminders for no-shows", kind: "idea", area: "" });
+    await waitFor(() => expect(bodyRows()[0]![1]).toBe("Callback reminders for no-shows"));
+    expect(bodyRows()[0]).toEqual(["1", "Callback reminders for no-shows", "Idea", "Asha", "31 Dec 2026", "Medium", "New", ""]);
+    expect(top()).toHaveValue("");
+    // The refetched list carries it too; it is shown once, where it was typed.
+    await waitFor(() => expect(vi.mocked(api.get).mock.calls.filter((c) => (c[0] as string).startsWith("/api/planner?")).length).toBeGreaterThan(1));
+    expect(bodyRows().filter((r) => r[1] === "Callback reminders for no-shows")).toHaveLength(1);
+    // The entry row sits above the header row.
+    const [head] = within(grid()).getAllByRole("rowgroup");
+    const headRows = within(head!).getAllByRole("row");
+    expect(within(headRows[0]!).getByRole("textbox")).toBe(top());
+    expect(within(headRows[1]!).getAllByRole("columnheader")).toHaveLength(8);
+  });
+
+  it("adds from the bottom row and keeps the new row at the bottom", async () => {
+    serveWithCreated();
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.type(bottom(), "Callback reminders for no-shows{Enter}");
+    await waitFor(() => expect(bodyRows().at(-1)![1]).toBe("Callback reminders for no-shows"));
+    await waitFor(() => expect(vi.mocked(api.get).mock.calls.filter((c) => (c[0] as string).startsWith("/api/planner?")).length).toBeGreaterThan(1));
+    expect(bodyRows().at(-1)![1]).toBe("Callback reminders for no-shows");
+    expect(bodyRows().filter((r) => r[1] === "Callback reminders for no-shows")).toHaveLength(1);
+    expect(bottom()).toHaveValue("");
+    const [, , foot] = within(grid()).getAllByRole("rowgroup");
+    expect(within(foot!).getByRole("textbox")).toBe(bottom());
+  });
+
+  it("gives the new item the open area tab", async () => {
+    vi.mocked(api.post).mockResolvedValue({ item: { ...typed, area: "Queries" } });
+    renderAt("/planner?area=Queries");
+    await screen.findByRole("table");
+    await userEvent.type(top(), "Callback reminders for no-shows{Enter}");
+    expect(api.post).toHaveBeenCalledWith("/api/planner", { orgId: "o1", title: "Callback reminders for no-shows", kind: "idea", area: "Queries" });
+  });
+
+  it("lets the new row join the sorted list when the tab changes", async () => {
+    vi.mocked(api.post).mockResolvedValue({ item: typed });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.type(bottom(), "Callback reminders for no-shows{Enter}");
+    await waitFor(() => expect(bodyRows().at(-1)![1]).toBe("Callback reminders for no-shows"));
+    await userEvent.click(screen.getByRole("tab", { name: "Queries · 1" }));
+    await waitFor(() => expect(bodyRows().map((r) => r[1])).toEqual(["Which leads count as booked?"]));
+    await userEvent.click(screen.getByRole("tab", { name: "All · 3" }));
+    await waitFor(() => expect(bodyRows()).toHaveLength(3));
+    expect(bodyRows().map((r) => r[1])).not.toContain("Callback reminders for no-shows");
+  });
+
+  it("clears the row on Esc and creates nothing", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.type(top(), "Half an idea{Escape}");
+    expect(top()).toHaveValue("");
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it("creates nothing on Enter with no title", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.type(top(), "{Enter}");
+    await userEvent.type(bottom(), "    {Enter}");
+    expect(api.post).not.toHaveBeenCalled();
+    expect(bodyRows()).toHaveLength(3);
+  });
+
+  it("keeps the typed text and says why when the create is refused", async () => {
+    vi.mocked(api.post).mockRejectedValue(new ApiError(403, "viewers can read the planner but not change it"));
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.type(top(), "Callback reminders{Enter}");
+    expect(await screen.findByText("Viewers can read the planner but not change it.")).toHaveAttribute("role", "alert");
+    expect(top()).toHaveValue("Callback reminders");
+    expect(bodyRows()).toHaveLength(3);
+  });
+
+  it("shows a viewer no entry row", async () => {
+    role = "viewer";
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(screen.queryByPlaceholderText("Type a new issue and press Enter")).not.toBeInTheDocument();
+    expect(within(grid()).getAllByRole("rowgroup")).toHaveLength(2);
+  });
+});

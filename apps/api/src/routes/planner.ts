@@ -441,6 +441,27 @@ function todayUtc(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+/**
+ * The number a new row takes (design D4): the highest whole number already used
+ * as a sheet number in the same organisation and area, plus one, or "1" when
+ * there is none. The sheet numbers each tab on its own, and so does the grid.
+ * Numbers that are not whole numbers (an imported "12a") are skipped.
+ */
+export async function nextSheetNumber(db: Db, orgId: string, area: string): Promise<string> {
+  const used = await db
+    .selectDistinct({ n: plannerItems.sheetNumber })
+    .from(plannerItems)
+    .where(and(eq(plannerItems.orgId, orgId), eq(plannerItems.area, area)));
+  let max = 0;
+  for (const { n } of used) {
+    const t = n?.trim() ?? "";
+    if (!/^\d+$/.test(t)) continue;
+    const v = Number(t);
+    if (Number.isSafeInteger(v) && v > max) max = v;
+  }
+  return String(max + 1);
+}
+
 /** A project id that belongs to `orgId`, or null when it does not. */
 async function projectInOrg(deps: AppDeps, orgId: string, projectId: string): Promise<boolean> {
   if (!isUuid(projectId)) return false;
@@ -545,7 +566,7 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
     return { item, comments, role };
   });
 
-  /** Add: status New, reported by the signed-in person, today's date (spec "Adding a bug"). */
+  /** Add: status New, reported by the signed-in person, today's date and the next number in its area (spec "Adding a bug", design D4). */
   app.post<{ Body: Record<string, unknown> }>("/api/planner", async (req, reply) => {
     const ctx = await requireAuth(deps, req, reply);
     if (!ctx) return;
@@ -578,12 +599,15 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
     if (!canWrite(role)) return reply.code(403).send({ error: VIEWER_REFUSED });
     if (projectId && !(await projectInOrg(deps, orgId, projectId))) return reply.code(404).send({ error: "project not found" });
 
+    const area = typeof body.area === "string" ? body.area.trim() : "";
+    const sheetNumber = await nextSheetNumber(deps.dbh.db, orgId, area);
     const inserted = await deps.dbh.db
       .insert(plannerItems)
       .values({
         orgId,
         projectId,
-        area: typeof body.area === "string" ? body.area.trim() : "",
+        area,
+        sheetNumber,
         title: (body.title as string).trim(),
         kind: body.kind as PlannerKind,
         priority: isPlannerPriority(body.priority) ? body.priority : "medium",

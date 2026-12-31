@@ -222,7 +222,7 @@ same rules*, *Editing another member's item*, *A viewer opens the planner*
 ## Task 7 — Entry rows at the top and the bottom
 
 **Repo:** software-factory-view. **Depends on:** Task 6.
-**Sub-issue:** #260.
+**Sub-issue:** #260. **Done:** implemented on `factory/260-entry-rows`.
 
 Add the two blank entry rows that add an item by typing:
 
