@@ -1858,6 +1858,22 @@ a.chip-link:hover { text-decoration: underline; }
 .planner-grid .planner-cell-select { font: inherit; background: transparent; color: inherit; border: 1px solid transparent; padding: 0.1rem 0.2rem; }
 .planner-grid .planner-cell-select:hover, .planner-grid .planner-cell-select:focus { border-color: var(--border); }
 .planner-grid .planner-cell-error { font-size: 0.8rem; font-weight: 400; white-space: normal; }
+/* Header filters (epic #252, Task 5): the header text is the button; a filled marker shows an active filter. */
+.planner-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; margin: 0.75rem 0; }
+.planner-search { display: flex; flex-direction: column; gap: 0.25rem; min-width: min(100%, 22rem); }
+.planner-search input { width: 100%; }
+.planner-grid th .planner-filter { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 0.35rem; font-weight: 600; }
+.planner-grid th .planner-filter:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+.planner-filter-mark { width: 0; height: 0; border-left: 0.3rem solid transparent; border-right: 0.3rem solid transparent; border-top: 0.4rem solid var(--text-dim); opacity: 0.6; }
+.planner-filter-on .planner-filter-mark { border-top-color: var(--accent); opacity: 1; }
+.planner-filter-on { color: var(--accent); }
+.planner-popover { position: fixed; z-index: 20; min-width: 14rem; max-width: 18rem; max-height: 60vh; overflow-y: auto; padding: 0.6rem 0.75rem; background: var(--bg-raised); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); }
+.planner-values { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.planner-values label { display: flex; align-items: center; gap: 0.45rem; cursor: pointer; }
+.planner-range { display: flex; flex-direction: column; gap: 0.5rem; }
+.planner-range label { display: flex; flex-direction: column; gap: 0.2rem; }
+.planner-popover-actions { display: flex; justify-content: space-between; gap: 0.5rem; margin-top: 0.6rem; }
+.planner-grid .planner-empty { white-space: normal; padding: 0.8rem 0.6rem; }
 .planner-comments a { display: flex; gap: 0.4rem; min-width: 0; text-decoration: none; }
 .planner-comment-text { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .planner-comment-more { color: var(--text-dim); flex: none; }
