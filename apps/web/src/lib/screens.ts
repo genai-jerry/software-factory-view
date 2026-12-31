@@ -11,6 +11,8 @@ export const DESKTOP_MIN = 1024;
 
 export const PHONE_QUERY = `(max-width: ${PHONE_MAX}px)`;
 export const DESKTOP_QUERY = `(min-width: ${DESKTOP_MIN}px)`;
+/** Phone and tablet together: everything under the desktop line (epic #252, design D10). */
+export const BELOW_DESKTOP_QUERY = `(max-width: ${DESKTOP_MIN - 1}px)`;
 
 export type ScreenSize = "phone" | "tablet" | "desktop";
 
@@ -27,18 +29,32 @@ function matches(query: string): boolean {
     : false;
 }
 
-/** True while the screen is phone-sized; follows rotation and window resizes. */
-export function useIsPhone(): boolean {
-  const [phone, setPhone] = useState(() => matches(PHONE_QUERY));
+/** Whether a media query matches now; follows rotation and window resizes. */
+function useMediaQuery(query: string): boolean {
+  const [on, setOn] = useState(() => matches(query));
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia(PHONE_QUERY);
-    const onChange = () => setPhone(mq.matches);
+    const mq = window.matchMedia(query);
+    const onChange = () => setOn(mq.matches);
     onChange();
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
-  }, []);
-  return phone;
+  }, [query]);
+  return on;
+}
+
+/** True while the screen is phone-sized; follows rotation and window resizes. */
+export function useIsPhone(): boolean {
+  return useMediaQuery(PHONE_QUERY);
+}
+
+/**
+ * True while the screen is under 1024px, a phone or a tablet (epic #252,
+ * design D10: the Planner's four-column grid). Follows rotation, so turning a
+ * tablet across the line redraws the grid.
+ */
+export function useIsBelowDesktop(): boolean {
+  return useMediaQuery(BELOW_DESKTOP_QUERY);
 }
 
 /** The height of the part of the screen the person can see right now. */

@@ -1,9 +1,11 @@
 import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError } from "../api.js";
 import { Pager } from "../components/Pager.js";
 import { SegmentedTabs } from "../components/SegmentedTabs.js";
+import { Sheet } from "../components/Sheet.js";
+import { useIsBelowDesktop } from "../lib/screens.js";
 import {
   PLANNER_KINDS,
   PLANNER_KIND_LABEL,
@@ -63,11 +65,29 @@ import type { PlannerItem, PlannerKind, PlannerListPage, PlannerPriority, Planne
  * out of the fetched rows, until the tab, a filter, the term or the page
  * changes, or the page reloads. Esc and an empty Enter create nothing. A
  * refused create keeps the typed text and shows why. Viewers get neither row;
- * the CSS hides both under 1024px (D10).
+ * neither is drawn under 1024px (D10).
+ *
+ * Under 1024px (epic #252, Task 8; design "Task 8", D10) the grid keeps four
+ * columns, No, Reported issue, Priority and Status, as plain text, so a 360px
+ * screen does not scroll sideways. A tap anywhere on a row opens the side
+ * panel, which is where an item is changed on a phone; nothing edits in place.
+ * Priority and Status keep their header filters; Kind, Reported by and
+ * Reported move behind one Filters button above the grid, in a sheet. Turning
+ * the screen across the line redraws the grid, which drops an open cell edit.
  */
 
 /** The grid's columns, in the sheet's order. */
 export const PLANNER_COLUMNS = ["No", "Reported issue", "Kind", "Reported by", "Reported", "Priority", "Status", "Comments"] as const;
+
+/** The columns under 1024px (spec "Phone grid"). */
+export const PHONE_COLUMNS = ["No", "Reported issue", "Priority", "Status"] as const;
+
+/** The header filters whose columns the phone grid hides; the Filters sheet carries them. */
+const SHEET_FILTERS: Array<{ key: HeaderFilterKey; column: string }> = [
+  { key: "kind", column: "Kind" },
+  { key: "by", column: "Reported by" },
+  { key: "reported", column: "Reported" },
+];
 
 /** The header filter each column carries; No, Reported issue and Comments have none (the search box covers the last two). */
 const COLUMN_FILTER: Partial<Record<(typeof PLANNER_COLUMNS)[number], HeaderFilterKey>> = {
@@ -111,6 +131,16 @@ export function PlannerGrid({
   const chosen = selectedTab(tabs, filters.area);
   const [open, setOpen] = useState<{ key: HeaderFilterKey; column: string; at: DOMRect | null } | null>(null);
   const filtering = anyFilter(filters);
+  const narrow = useIsBelowDesktop();
+  const columns: readonly string[] = narrow ? PHONE_COLUMNS : PLANNER_COLUMNS;
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const sheetFiltering = SHEET_FILTERS.some((f) => isFiltering(filters, f.key));
+  // A header popover for a column the phone grid hides closes when the screen
+  // narrows; the Filters sheet closes when it widens, so it never reopens by itself.
+  useEffect(() => {
+    if (narrow) setOpen((o) => (o && SHEET_FILTERS.some((f) => f.key === o.key) ? null : o));
+    else setSheetOpen(false);
+  }, [narrow]);
   const roleOf = (orgId: string) => data.orgs.find((o) => o.id === orgId)?.role;
   // The organisation an entry row adds to: the first one this person may write in.
   const entryOrg = data.orgs.find((o) => canWritePlanner(o.role))?.id ?? null;
@@ -140,12 +170,13 @@ export function PlannerGrid({
       row={row}
       search={search}
       writer={canWritePlanner(roleOf(row.orgId))}
+      narrow={narrow}
       pinned={pinnedRow}
       onSaved={pinnedRow ? updatePinned : undefined}
     />
   );
   const entry = (where: "top" | "bottom") =>
-    entryOrg ? <EntryRow where={where} orgId={entryOrg} area={entryArea} onCreated={(row) => pin(where, row)} /> : null;
+    entryOrg && !narrow ? <EntryRow where={where} orgId={entryOrg} area={entryArea} onCreated={(row) => pin(where, row)} /> : null;
   const empty = filtering
     ? "No items match these filters."
     : data.total === 0
@@ -155,6 +186,17 @@ export function PlannerGrid({
     <>
       <div className="planner-toolbar">
         <SearchBox value={filters.q} onSearch={(q) => onFilters({ q })} />
+        {narrow && (
+          <button
+            type="button"
+            className={`planner-filters-button${sheetFiltering ? " planner-filter-on" : ""}`}
+            aria-haspopup="dialog"
+            aria-label={sheetFiltering ? "Filters, filtered" : undefined}
+            onClick={() => setSheetOpen(true)}
+          >
+            Filters
+          </button>
+        )}
         {filtering && (
           <button
             type="button"
@@ -183,8 +225,8 @@ export function PlannerGrid({
           <thead>
             {entry("top")}
             <tr>
-              {PLANNER_COLUMNS.map((c) => {
-                const key = COLUMN_FILTER[c];
+              {columns.map((c) => {
+                const key = COLUMN_FILTER[c as (typeof PLANNER_COLUMNS)[number]];
                 return (
                   <th key={c} scope="col">
                     {key ? (
@@ -206,7 +248,7 @@ export function PlannerGrid({
             {pinned.top.map((row) => rowOf(row, true))}
             {fetched.length === 0 && pinnedIds.size === 0 ? (
               <tr>
-                <td colSpan={PLANNER_COLUMNS.length} className="planner-empty muted">
+                <td colSpan={columns.length} className="planner-empty muted">
                   {empty}
                 </td>
               </tr>
@@ -215,7 +257,7 @@ export function PlannerGrid({
             )}
             {pinned.bottom.map((row) => rowOf(row, true))}
           </tbody>
-          {entryOrg && <tfoot>{entry("bottom")}</tfoot>}
+          {entryOrg && !narrow && <tfoot>{entry("bottom")}</tfoot>}
         </table>
       </div>
       {open && (
@@ -238,6 +280,28 @@ export function PlannerGrid({
             />
           )}
         </FilterPopover>
+      )}
+      {sheetOpen && narrow && (
+        <Sheet title="Filters" onClose={() => setSheetOpen(false)}>
+          {SHEET_FILTERS.map(({ key, column }) => (
+            <section key={key} className="planner-sheet-filter" aria-label={`Filter by ${column}`}>
+              <h3>{column}</h3>
+              {key === "reported" ? (
+                <DateRange from={filters.from} to={filters.to} onRange={(from, to) => onFilters({ from, to })} />
+              ) : (
+                <ValueList
+                  column={column}
+                  options={optionsFor(key, data.reporters, filters.by)}
+                  picked={filters[key]}
+                  onPick={(values) => onFilters({ [key]: values } as Partial<PlannerFilters>)}
+                />
+              )}
+              <button type="button" onClick={() => onFilters(clearHeader(key))} disabled={!isFiltering(filters, key)}>
+                Clear {column}
+              </button>
+            </section>
+          ))}
+        </Sheet>
       )}
       <Pager
         page={filters.page - 1}
@@ -687,20 +751,46 @@ function GridRow({
   row,
   search,
   writer,
+  narrow = false,
   pinned = false,
   onSaved,
 }: {
   row: PlannerRow;
   search: string;
   writer: boolean;
+  /** Under 1024px: four plain cells, and a tap on the row opens the panel (D10). */
+  narrow?: boolean;
   /** A row just typed into an entry row, held where it was typed (D9). */
   pinned?: boolean;
   onSaved?: (item: PlannerItem) => void;
 }) {
   const to = `/planner/${row.id}${search}`;
+  const navigate = useNavigate();
   const comment = commentCellText(row);
+  const rowClass = `planner-status-${row.status}${pinned ? " planner-row-new" : ""}`;
+  if (narrow) {
+    return (
+      <tr
+        className={`${rowClass} planner-row-tap`}
+        onClick={(e) => {
+          // The title is a link for the keyboard; a tap on it navigates once, through the link.
+          if (e.target instanceof Element && e.target.closest("a")) return;
+          navigate(to);
+        }}
+      >
+        <td className="planner-no">{row.sheetNumber}</td>
+        <td className="planner-issue">
+          <Link to={to}>{row.title}</Link>
+        </td>
+        <td className="planner-priority-cell">
+          <span className={`planner-priority planner-priority-${row.priority}`}>{PLANNER_PRIORITY_LABEL[row.priority]}</span>
+        </td>
+        <td className="planner-status-cell">{plannerStatusLabel(row.status)}</td>
+      </tr>
+    );
+  }
   return (
-    <tr className={`planner-status-${row.status}${pinned ? " planner-row-new" : ""}`}>
+    <tr className={rowClass}>
       <td className="planner-no">
         {row.sheetNumber ? (
           <Link to={to} aria-label={`Open number ${row.sheetNumber}`}>
