@@ -1,8 +1,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PlannerComment, PlannerItem, PlannerListPage, PlannerRow } from "../types.js";
 
 vi.mock("../api.js", async (importOriginal) => ({
@@ -1169,5 +1169,90 @@ describe("Planner grid — entry rows", () => {
     await screen.findByRole("table");
     expect(screen.queryByPlaceholderText("Type a new issue and press Enter")).not.toBeInTheDocument();
     expect(within(grid()).getAllByRole("rowgroup")).toHaveLength(2);
+  });
+});
+
+/**
+ * The phone grid (epic #252, Task 8; spec "Phone grid", design D10). Pinned:
+ * under 1024px the grid has four columns as plain text, a tap on a row opens
+ * the side panel, there is no entry row and no cell editing, and the filters
+ * of the hidden columns are reachable through the Filters sheet. At 1024px and
+ * up the grid is unchanged.
+ */
+describe("Planner grid — under 1024px", () => {
+  let original: typeof window.matchMedia;
+  let listeners: Array<() => void> = [];
+  let width = 360;
+  function setWidth(w: number) {
+    width = w;
+    listeners.forEach((l) => l());
+  }
+  beforeEach(() => {
+    original = window.matchMedia;
+    listeners = [];
+    width = 360;
+    window.matchMedia = vi.fn((q: string) => {
+      const m = /max-width: (\d+)px/.exec(q);
+      return {
+        get matches() {
+          return m ? width <= Number(m[1]) : /min-width: (\d+)px/.exec(q) ? width >= Number(/min-width: (\d+)px/.exec(q)![1]) : false;
+        },
+        addEventListener: (_: string, l: () => void) => listeners.push(l),
+        removeEventListener: (_: string, l: () => void) => (listeners = listeners.filter((x) => x !== l)),
+      };
+    }) as unknown as typeof window.matchMedia;
+  });
+  afterEach(() => {
+    window.matchMedia = original;
+  });
+
+  it("shows four columns as plain text, with no entry row and nothing to edit", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(within(grid()).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["No", "Reported issue", "Priority", "Status"]);
+    expect(bodyRows()[0]).toEqual(["21", "Not Interested prospect being called", "High", "New"]);
+    expect(within(grid()).queryByRole("textbox")).toBeNull();
+    expect(within(grid()).queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "New issue at the top" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "New issue at the bottom" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Click to edit" })).toBeNull();
+    // Tabs and the pager are still drawn.
+    expect(screen.getByRole("tablist", { name: "Areas" })).toBeInTheDocument();
+  });
+
+  it("opens the side panel when a row is tapped, keeping the address's filters", async () => {
+    renderAt("/planner?area=Main");
+    await screen.findByRole("table");
+    const r = rowOf("Not Interested prospect being called");
+    fireEvent.click(within(r).getAllByRole("cell")[3]!);
+    await waitFor(() => expect(screen.getByLabelText("address")).toHaveTextContent("/planner/i1?area=Main"));
+    expect(await screen.findByRole("dialog", { name: "Not Interested prospect being called" })).toBeInTheDocument();
+  });
+
+  it("puts Kind, Reported by and Reported behind the Filters button, and keeps Priority and Status in the header", async () => {
+    serveList({ reporters: ["Internal", "Uability"] });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(screen.getByRole("button", { name: "Priority" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Status" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+    const sheet = screen.getByRole("dialog", { name: "Filters" });
+    const kind = within(sheet).getByRole("region", { name: "Filter by Kind" });
+    await userEvent.click(within(kind).getByRole("checkbox", { name: "Bug" }));
+    await waitFor(() => expect(screen.getByLabelText("address")).toHaveTextContent("/planner?kind=bug"));
+    expect(within(screen.getByRole("dialog", { name: "Filters" })).getByRole("region", { name: "Filter by Reported by" })).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog", { name: "Filters" })).getByLabelText("From")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByRole("button", { name: "Filters, filtered" })).toBeInTheDocument();
+  });
+
+  it("draws the full grid again when the screen widens to 1024px", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(within(grid()).getAllByRole("columnheader")).toHaveLength(4);
+    act(() => setWidth(1024));
+    await waitFor(() => expect(within(grid()).getAllByRole("columnheader")).toHaveLength(8));
+    expect(screen.getByRole("textbox", { name: "New issue at the top" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Filters" })).toBeNull();
   });
 });

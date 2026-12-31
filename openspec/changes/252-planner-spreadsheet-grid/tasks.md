@@ -247,7 +247,7 @@ row takes the open area tab*, *Escape discards*, *Empty title is not saved*,
 ## Task 8 — Phone grid: four columns, tap opens the panel
 
 **Repo:** software-factory-view. **Depends on:** Task 5, Task 7.
-**Sub-issue:** #261.
+**Sub-issue:** #261. **Done:** implemented on `factory/261-phone-grid`.
 
 Narrow the grid for screens under 1024px:
 
