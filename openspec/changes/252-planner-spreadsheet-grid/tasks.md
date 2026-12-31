@@ -102,7 +102,7 @@ Add a search term to the planner list:
 ## Task 3 — Sheet import: Done as Closed, Sl No and no Next Steps
 
 **Repo:** software-factory-view. **Depends on:** nothing.
-**Sub-issue:** #256.
+**Sub-issue:** #256. **Status:** done.
 
 Change the CSV import of a sheet tab so it reads the team's sheet as it is
 today. Image 1 attached to the epic shows that sheet: its number column is

@@ -535,7 +535,7 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
         payload: { projectId, area, defaultKind, added: items.length, skipped: sheet.skipped.length, notes: notes.length },
       });
     });
-    return { added: items.length, skipped: sheet.skipped, notes };
+    return { added: items.length, skipped: sheet.skipped, notes, summary: sheet.summary };
   });
 
   /** Edit any item of the organisation, whoever reported it (spec "Editing another member's item"). */

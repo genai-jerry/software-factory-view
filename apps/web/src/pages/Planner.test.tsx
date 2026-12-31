@@ -362,6 +362,7 @@ describe("Planner import screen", () => {
       added: 5,
       skipped: [{ row: 7, reason: "no title" }, { row: 9, reason: 'unreadable date "32-Nov-2026"' }],
       notes: [{ row: 4, note: 'status "Parked" read as New' }],
+      summary: ['2 rows with status "Done" were read as Closed'],
     });
     const sheet = await openImport();
     await fillAndImport(sheet);
@@ -371,6 +372,8 @@ describe("Planner import screen", () => {
     expect(skipped).toHaveTextContent("Row 7: no title");
     expect(skipped).toHaveTextContent('Row 9: unreadable date "32-Nov-2026"');
     expect(within(sheet).getByRole("list", { name: "Rows read differently" })).toHaveTextContent('Row 4: status "Parked" read as New');
+    // The whole-file line (epic 252, Done read as Closed) shows once.
+    expect(within(sheet).getByRole("list", { name: "Import summary" })).toHaveTextContent('2 rows with status "Done" were read as Closed');
   });
 
   it("imports into the admin's organisation when no project is chosen", async () => {

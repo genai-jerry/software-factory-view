@@ -707,6 +707,8 @@ interface ImportReport {
   added: number;
   skipped: Array<{ row: number; reason: string }>;
   notes: Array<{ row: number; note: string }>;
+  /** Whole-file lines such as `3 rows with status "Done" were read as Closed` (epic 252, design D11). */
+  summary?: string[];
 }
 
 /** The import route refuses a larger body (design D10); the browser says so before uploading. */
@@ -830,6 +832,13 @@ function ImportResult({ report, onClose }: { report: ImportReport; onClose: () =
             ))}
           </ul>
         </>
+      )}
+      {(report.summary ?? []).length > 0 && (
+        <ul aria-label="Import summary">
+          {(report.summary ?? []).map((line, i) => (
+            <li key={`sum${i}`}>{line}</li>
+          ))}
+        </ul>
       )}
       {report.notes.length > 0 && (
         <>

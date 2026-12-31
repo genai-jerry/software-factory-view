@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { CredentialStore, encryptSecret, loadConfig } from "@console/core";
 import { auditLog, memberships, orgs, plannerComments, plannerItems, projects, sessions, shapeConversations, users } from "@console/db";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { readdir, readFile } from "node:fs/promises";
@@ -409,6 +409,8 @@ describe("importing a sheet tab", () => {
         { row: 6, reason: 'unreadable date "31-Feb-2026"' },
       ],
       notes: [{ row: 4, note: 'status "Parked" read as New' }],
+      // An I No file with no Done row has nothing to say about the whole file.
+      summary: [],
     });
 
     // Existing items are unchanged; the imported rows sit beside them.
@@ -468,6 +470,36 @@ describe("importing a sheet tab", () => {
       .from(plannerItems)
       .where(and(eq(plannerItems.orgId, id.acme!), eq(plannerItems.sheetNumber, "20")));
     expect(twenty).toHaveLength(2);
+  });
+
+  it("imports the sheet of image 1 on epic 252: Sl No kept, Done as Closed, Next Steps not stored", async () => {
+    const today = [
+      "Sl No,Reported Issue,Next Steps,Reported By,Reported Date,Priority,Status,Comments",
+      "78,Imported: Zoho Calendar Integration,Implement,Learnathon,14-Dec-2026,High,Done,",
+      "82,Imported: No reply msg not sent,Implement,Learnathon,15-Dec-2026,High,Closed,15-Dec: seems like a bug",
+      "92,Imported: dates revert to last 7 days,Implement,Learnathon,23-Dec-2026,Medium,Done,23-Dec: dates change",
+    ].join("\n");
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/planner/import",
+      headers: headers("s-owner"),
+      payload: { csv: today, projectId: id.beacon, area: "Sheet today", kind: "bug" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ added: 3, skipped: [], notes: [], summary: ['2 rows with status "Done" were read as Closed'] });
+
+    const rows = await deps.dbh.db
+      .select()
+      .from(plannerItems)
+      .where(and(eq(plannerItems.orgId, id.acme!), eq(plannerItems.area, "Sheet today")))
+      .orderBy(asc(plannerItems.sheetNumber));
+    expect(rows.map((r) => [r.sheetNumber, r.status, r.reportedOn])).toEqual([
+      ["78", "closed", "2026-12-14"],
+      ["82", "closed", "2026-12-15"],
+      ["92", "closed", "2026-12-23"],
+    ]);
+    const log = await deps.dbh.db.select().from(plannerComments).where(inArray(plannerComments.itemId, rows.map((r) => r.id)));
+    expect(log.map((c) => c.body).sort()).toEqual(["15-Dec: seems like a bug", "23-Dec: dates change"]);
   });
 
   it("needs the CSRF header", async () => {
