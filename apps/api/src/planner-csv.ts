@@ -11,6 +11,13 @@ import type { PlannerKind, PlannerPriority, PlannerStatus } from "@console/db";
  * columns `I No`, `Reported Issue`, `Reported By`, `Reported Date`, `Priority`,
  * `Status`, `Comments`; dates like `16-Nov-2026`; statuses `InProgress` and
  * `Closed`; several dated lines in one Comments cell.
+ *
+ * The team's sheet as it is today (openspec 252-planner-spreadsheet-grid,
+ * Task 3; design D11, image 1 on the epic) heads the number column `Sl No`,
+ * adds a `Next Steps` column, and writes `Done` beside `Closed`. `Sl No` is a
+ * second name for the sheet number; Next Steps is an unknown header and so is
+ * ignored like any other; Done is read as Closed, said once in the report's
+ * `summary` rather than once per row.
  */
 
 /** RFC 4180: comma separator, `"` quoting with `""` escape, CRLF or LF, line breaks inside quoted cells, a leading BOM stripped. */
@@ -75,6 +82,7 @@ const COLUMNS = {
   status: "status",
   comments: "comments",
   ino: "sheetNumber",
+  slno: "sheetNumber",
   kind: "kind",
 } as const;
 type Field = (typeof COLUMNS)[keyof typeof COLUMNS];
@@ -122,6 +130,8 @@ const STATUS_BY_NAME: Record<string, PlannerStatus> = {
   inprogress: "in_progress",
   needsconfirmation: "needs_confirmation",
   closed: "closed",
+  // D11: the sheet's Done is Closed; readSheet counts these for the summary.
+  done: "closed",
 };
 const KIND_BY_NAME: Record<string, PlannerKind> = { idea: "idea", bug: "bug", query: "query" };
 
@@ -142,6 +152,8 @@ export interface ImportReport {
   rows: ImportRow[];
   skipped: Array<{ row: number; reason: string }>;
   notes: Array<{ row: number; note: string }>;
+  /** Whole-file lines, e.g. `3 rows with status "Done" were read as Closed`. Empty when there is nothing to say. */
+  summary: string[];
 }
 
 export type ReadSheetResult = ({ ok: true } & ImportReport) | { ok: false; error: string };
@@ -163,7 +175,8 @@ export function readSheet(records: string[][], opts: { defaultKind: PlannerKind;
   });
   if (!index.has("title")) return { ok: false, error: `the file has no "${TITLE_COLUMN}" column` };
 
-  const out: ImportReport = { rows: [], skipped: [], notes: [] };
+  const out: ImportReport = { rows: [], skipped: [], notes: [], summary: [] };
+  let doneRows = 0;
   for (let r = headerAt + 1; r < records.length; r++) {
     const rec = records[r]!;
     if (blank(rec)) continue;
@@ -201,7 +214,9 @@ export function readSheet(records: string[][], opts: { defaultKind: PlannerKind;
     }
 
     const rawStatus = cell("status");
-    let status = STATUS_BY_NAME[normaliseName(rawStatus)];
+    const statusName = normaliseName(rawStatus);
+    let status = STATUS_BY_NAME[statusName];
+    if (statusName === "done") doneRows += 1;
     if (!status) {
       status = "new";
       out.notes.push({ row, note: `status "${rawStatus}" read as New` });
@@ -230,6 +245,9 @@ export function readSheet(records: string[][], opts: { defaultKind: PlannerKind;
         .map((l) => l.trim())
         .filter((l) => l !== ""),
     });
+  }
+  if (doneRows > 0) {
+    out.summary.push(`${doneRows} ${doneRows === 1 ? "row" : "rows"} with status "Done" ${doneRows === 1 ? "was" : "were"} read as Closed`);
   }
   return { ok: true, ...out };
 }
