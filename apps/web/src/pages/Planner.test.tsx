@@ -1255,4 +1255,15 @@ describe("Planner grid — under 1024px", () => {
     expect(screen.getByRole("textbox", { name: "New issue at the top" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Filters" })).toBeNull();
   });
+  it("does not reopen the Filters sheet by itself after the screen widens and narrows again", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    await userEvent.click(screen.getByRole("button", { name: "Filters" }));
+    expect(screen.getByRole("dialog", { name: "Filters" })).toBeInTheDocument();
+    act(() => setWidth(1024));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull());
+    act(() => setWidth(360));
+    await waitFor(() => expect(within(grid()).getAllByRole("columnheader")).toHaveLength(4));
+    expect(screen.queryByRole("dialog", { name: "Filters" })).toBeNull();
+  });
 });

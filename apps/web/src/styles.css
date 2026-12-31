@@ -1886,7 +1886,7 @@ a.chip-link:hover { text-decoration: underline; }
   .planner-grid .planner-entry { display: none; }
   .planner-grid { table-layout: fixed; }
   .planner-grid th, .planner-grid td { white-space: normal; padding: 0.4rem 0.4rem; overflow-wrap: anywhere; }
-  .planner-grid .planner-no { width: 2.75rem; }
+  .planner-grid th:nth-child(1), .planner-grid .planner-no { width: 2.75rem; }
   .planner-grid th:nth-child(3), .planner-grid .planner-priority-cell { width: 5rem; }
   .planner-grid th:nth-child(4), .planner-grid .planner-status-cell { width: 6.25rem; }
   .planner-grid .planner-issue { max-width: none; }

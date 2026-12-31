@@ -135,9 +135,11 @@ export function PlannerGrid({
   const columns: readonly string[] = narrow ? PHONE_COLUMNS : PLANNER_COLUMNS;
   const [sheetOpen, setSheetOpen] = useState(false);
   const sheetFiltering = SHEET_FILTERS.some((f) => isFiltering(filters, f.key));
-  // A header popover for a column the phone grid hides closes when the screen narrows.
+  // A header popover for a column the phone grid hides closes when the screen
+  // narrows; the Filters sheet closes when it widens, so it never reopens by itself.
   useEffect(() => {
     if (narrow) setOpen((o) => (o && SHEET_FILTERS.some((f) => f.key === o.key) ? null : o));
+    else setSheetOpen(false);
   }, [narrow]);
   const roleOf = (orgId: string) => data.orgs.find((o) => o.id === orgId)?.role;
   // The organisation an entry row adds to: the first one this person may write in.
