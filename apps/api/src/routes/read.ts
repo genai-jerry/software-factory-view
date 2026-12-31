@@ -235,7 +235,7 @@ export function registerReadRoutes(app: FastifyInstance, deps: AppDeps): void {
     const repoFilter = await resolveRepoFilter(deps, ctx, req.query);
     if (repoFilter && repoFilter.length === 0) return { columns: PIPELINE_ORDER, cards: [] };
     const epicRows = await db
-      .select({ issue: issues, repoFullName: repos.fullName, estateId: repos.estateId })
+      .select({ issue: issues, repoFullName: repos.fullName, estateId: repos.estateId, stagingBranch: repos.stagingBranch })
       .from(issues)
       .innerJoin(repos, eq(repos.id, issues.repoId))
       .where(
@@ -278,6 +278,7 @@ export function registerReadRoutes(app: FastifyInstance, deps: AppDeps): void {
         expedited: deriveExpedited(row.issue.labels),
         tasks: rollup,
         releaseApprovedBy: releaseMeta.get(row.issue.id)?.approvedBy ?? null,
+        noStaging: row.stagingBranch === null,
       });
     }
     return { columns: PIPELINE_ORDER, cards };
@@ -495,7 +496,7 @@ export function registerReadRoutes(app: FastifyInstance, deps: AppDeps): void {
         reason: expediteState.reason,
         lastFlip: lastFlip ? { on: lastFlip.on, actor: lastFlip.actor, at: lastFlip.at } : null,
       },
-      repo: { id: repo.id, fullName: repo.fullName, defaultBranch: repo.defaultBranch },
+      repo: { id: repo.id, fullName: repo.fullName, defaultBranch: repo.defaultBranch, noStaging: repo.stagingBranch === null },
       pipeline: PIPELINE_ORDER,
       gate: myGate,
       startGate,

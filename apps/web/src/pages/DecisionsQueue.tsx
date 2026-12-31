@@ -142,7 +142,7 @@ function DecisionBody({ item: w }: { item: WorkItem }) {
           <h3>Ship to production</h3>
           <p className="need">You need to: decide whether this goes live for customers now.</p>
           <ul className="facts">
-            <li>It is on staging and every check passed.</li>
+            <li>{w.card.noStaging ? "It is built and every task passed its checks. This repository has no staging." : "It is on staging and every check passed."}</li>
             <li>Shipping merges the promotion pull requests in order. Today that happens from the item's gate.</li>
           </ul>
           <div className="decision-actions">

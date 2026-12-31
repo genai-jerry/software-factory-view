@@ -275,7 +275,8 @@ export interface EpicWorkspace {
     /** The factory's newest comment on the epic asks a person something, and nobody has answered since. */
     openQuestions?: { questions: string[]; at: string; htmlUrl: string | null } | null;
   };
-  repo: { id: string; fullName: string; defaultBranch: string };
+  /** `noStaging`: the repo has no integration branch; its releases go straight to production. */
+  repo: { id: string; fullName: string; defaultBranch: string; noStaging?: boolean };
   pipeline: string[];
   gate: { gate: string; label: string; amApprover: boolean; approvers: string[] } | null;
   /**

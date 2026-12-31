@@ -21,6 +21,8 @@ export function ReleaseBoard({ data }: { data: EpicWorkspace }) {
   const atStaging = state === "factory:epic-ready";
   const atProduction = state === "factory:in-staging";
   const live = state === "factory:deployed";
+  // Before gate GS the step is still a decision, so only a decided one changes its words.
+  const skipsStaging = Boolean(data.repo.noStaging) && (atProduction || live);
   const gate = useQuery({
     queryKey: ["gate", data.epic.id],
     queryFn: () => api.get<GatePanelData>(`/api/epics/${data.epic.id}/gate`),
@@ -59,14 +61,14 @@ export function ReleaseBoard({ data }: { data: EpicWorkspace }) {
             <span className="muted">{built}</span>
           </div>
           <div className={`rel-step ${atStaging ? "now" : atProduction || live ? "done" : ""}`}>
-            <span className="rel-name">Staging</span>
+            <span className="rel-name">{skipsStaging ? "Release approved" : "Staging"}</span>
             {atStaging && gate.data?.releaseApproved ? (
               <span className="stage-chip wait">Approved</span>
             ) : atStaging ? (
               <span className="stage-chip decide">Your decision</span>
-            ) : atProduction ? (
+            ) : atProduction && !skipsStaging ? (
               <span className="stage-chip wait">Running</span>
-            ) : live ? (
+            ) : live || atProduction ? (
               <span className="stage-chip done">Done</span>
             ) : (
               <span className="stage-chip">Not yet</span>
@@ -76,8 +78,8 @@ export function ReleaseBoard({ data }: { data: EpicWorkspace }) {
                 (gate.data?.releaseApproved
                   ? `Approved by @${gate.data.releaseApproved.by}. The factory is finishing it, then moves it onto staging.`
                   : "Goes to the staging branch when you release it.")}
-              {atProduction && "On staging. The checks the Release Manager ran are in its report below."}
-              {live && "Was on staging before it shipped."}
+              {atProduction && (skipsStaging ? "This repository has no staging, so it goes straight to production." : "On staging. The checks the Release Manager ran are in its report below.")}
+              {live && (skipsStaging ? "This repository has no staging." : "Was on staging before it shipped.")}
             </span>
           </div>
           <div className={`rel-step ${atProduction ? "now" : live ? "done" : ""}`}>
@@ -335,9 +337,9 @@ export function ShipToProduction({ data, gate, gateError }: { data: EpicWorkspac
       <ul className="facts">
         <li>
           Shipping merges {prs.length} promotion pull request{prs.length === 1 ? "" : "s"} in order
-          {prs.length > 0 && <>: {prs.map((p) => p.headRef.replace(/^.*\//, "")).join(", ")}</>}. It puts the change live for every customer.
+          {prs.length > 0 && <>: {prs.map((p) => plain(p.title.replace(/^release\([^)]*\):\s*/, ""))).join(", ")}</>}. It puts the change live for every customer.
         </li>
-        <li>A hold keeps it on staging; nothing is lost.</li>
+        <li>{data.repo.noStaging ? "A hold leaves it unreleased; nothing is lost." : "A hold keeps it on staging; nothing is lost."}</li>
       </ul>
       {gateError && <p className="decision-failure">{gateError}</p>}
       {progress.length > 0 && (

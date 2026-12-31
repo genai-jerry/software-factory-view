@@ -190,7 +190,7 @@ function pointerFor(ask: Ask, entry: AttentionEntry, card: BoardCard, entries: A
     case "act":
       return `Do: ${entry.question ?? "what the factory asked on the item"}${entry.approvedBy ? ` Your release approval stands.` : ""}`;
     case "ship":
-      return "Ship: on staging and green. Ship to production?";
+      return `Ship: ${card.noStaging ? "built and green" : "on staging and green"}. Ship to production?`;
     case "release":
       return `Release: ${tasks.total} task${tasks.total === 1 ? "" : "s"} built${tasks.tests ? ` and ${tasks.tests.passed} of ${tasks.tests.total} tests passed${tasks.tests.skipped ? `, ${tasks.tests.skipped} skipped` : ""}` : ""}. Release to staging?`;
     case "decide":
