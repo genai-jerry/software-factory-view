@@ -30,8 +30,17 @@ const id: Record<string, string> = {};
 const uid: Record<string, string> = {};
 
 type Item = { id: string; title: string; status: string; kind: string; priority: string; area: string; projectId: string | null; projectName: string | null; reportedBy: string; reportedOn: string; orgId: string };
-type Group = { projectId: string | null; projectName: string | null; areas: Array<{ area: string; items: Item[] }> };
-const titles = (groups: Group[]) => groups.flatMap((g) => g.areas.flatMap((a) => a.items.map((i) => i.title)));
+type Row = Item & {
+  sheetNumber: string | null;
+  commentCount: number;
+  commentLines: number;
+  latestComment: { body: string; author: string; authorKind: string; createdAt: string } | null;
+};
+type Page = { orgs: Array<{ id: string; role: string }>; rows: Row[]; total: number; page: number; pageSize: number; areas: Array<{ area: string; count: number }>; reporters: string[] };
+/** Every status, Closed included (the list hides Closed unless the filter names it). */
+const ALL = "status=new&status=shaping&status=in_progress&status=needs_confirmation&status=closed";
+const rowsOf = (res: { json: () => unknown }) => (res.json() as Page).rows;
+const titles = (res: { json: () => unknown }) => rowsOf(res).map((r) => r.title);
 
 beforeAll(async () => {
   const pg = new PGlite();
@@ -115,59 +124,142 @@ beforeAll(async () => {
 }, 60_000);
 
 describe("listing the planner", () => {
-  it("groups a member's list by project then area and leaves closed items out by default", async () => {
+  it("returns a member's open items as one page of rows, newest reported first, with areas and reporters", async () => {
     const res = await app.inject({ method: "GET", url: "/api/planner", headers: headers("s-anna") });
     expect(res.statusCode).toBe(200);
-    const body = res.json() as { orgs: Array<{ id: string; role: string }>; groups: Group[] };
+    const body = res.json() as Page;
     expect(body.orgs).toEqual([{ id: id.acme, role: "member" }]);
-    // Projects by name, "No project" last.
-    expect(body.groups.map((g) => g.projectName)).toEqual(["Atlas", "Beacon", null]);
-    const beacon = body.groups[1]!;
-    // Areas by name, "No area" last.
-    expect(beacon.areas.map((a) => a.area)).toEqual(["Main", "Queries", ""]);
-    // Priority sort: Urgent before High.
-    expect(beacon.areas[0]!.items.map((i) => i.title)).toEqual(["Urgent dialer fix", "Calls marked NotConnected"]);
-    const item = beacon.areas[0]!.items[1]!;
-    expect(item).toMatchObject({ kind: "bug", priority: "high", status: "in_progress", reportedBy: "Internal", reportedOn: "2026-11-16", projectName: "Beacon" });
-    expect(titles(body.groups)).not.toContain("Not interested prospect called");
+    // Closed hidden by default; newest reported first.
+    expect(body.rows.map((r) => r.title)).toEqual(["Call back time", "Calls marked NotConnected", "Urgent dialer fix", "Loose idea", "Atlas idea", "No-area idea"]);
+    expect(body).toMatchObject({ total: 6, page: 1, pageSize: 50 });
+    // Every area in scope, by name, "No area" last, each with its open count.
+    expect(body.areas).toEqual([
+      { area: "Main", count: 3 },
+      { area: "Queries", count: 1 },
+      { area: "", count: 2 },
+    ]);
+    expect(body.reporters).toEqual(["Internal", "Uability"]);
+    expect(body.rows[1]).toMatchObject({
+      kind: "bug",
+      priority: "high",
+      status: "in_progress",
+      reportedBy: "Internal",
+      reportedOn: "2026-11-16",
+      projectName: "Beacon",
+      area: "Main",
+      sheetNumber: null,
+      conversation: null,
+      issue: null,
+      commentCount: 0,
+      commentLines: 0,
+      latestComment: null,
+    });
   });
 
-  it("shows closed items when the Closed filter is asked for", async () => {
-    const res = await app.inject({ method: "GET", url: "/api/planner?status=closed", headers: headers("s-anna") });
+  it("lists Closed only when the status filter names it, and accepts several statuses", async () => {
+    const closed = await app.inject({ method: "GET", url: "/api/planner?status=closed", headers: headers("s-anna") });
+    expect(closed.statusCode).toBe(200);
+    expect(titles(closed)).toEqual(["Not interested prospect called"]);
+    const two = await app.inject({ method: "GET", url: "/api/planner?status=new&status=closed", headers: headers("s-anna") });
+    expect(titles(two)).toEqual(["Call back time", "Not interested prospect called", "Urgent dialer fix", "Atlas idea"]);
+    expect((two.json() as Page).total).toBe(4);
+    const all = await app.inject({ method: "GET", url: `/api/planner?${ALL}`, headers: headers("s-anna") });
+    expect((all.json() as Page).total).toBe(7);
+  });
+
+  it("lists only In progress and Needs confirmation when the status filter picks those two (QA: the spec's exact pick)", async () => {
+    const res = await app.inject({ method: "GET", url: "/api/planner?status=in_progress&status=needs_confirmation", headers: headers("s-anna") });
     expect(res.statusCode).toBe(200);
-    expect(titles((res.json() as { groups: Group[] }).groups)).toEqual(["Not interested prospect called"]);
-    const all = await app.inject({ method: "GET", url: "/api/planner?status=all", headers: headers("s-anna") });
-    expect(titles((all.json() as { groups: Group[] }).groups)).toContain("Not interested prospect called");
+    const body = res.json() as Page;
+    expect(body.rows.map((r) => r.title)).toEqual(["Calls marked NotConnected", "Loose idea"]);
+    expect(body.rows.map((r) => r.status)).toEqual(["in_progress", "needs_confirmation"]);
+    expect(body.total).toBe(2);
   });
 
-  it("sorts by status and by reported date", async () => {
-    const byStatus = await app.inject({ method: "GET", url: "/api/planner?sort=status&status=all", headers: headers("s-anna") });
-    const main = (byStatus.json() as { groups: Group[] }).groups.find((g) => g.projectName === "Beacon")!.areas[0]!;
-    expect(main.items.map((i) => i.status)).toEqual(["new", "in_progress", "closed"]);
-    const byDate = await app.inject({ method: "GET", url: "/api/planner?sort=reported&status=all", headers: headers("s-anna") });
-    const main2 = (byDate.json() as { groups: Group[] }).groups.find((g) => g.projectName === "Beacon")!.areas[0]!;
-    // Newest first; same date breaks on title.
-    expect(main2.items.map((i) => i.title)).toEqual(["Calls marked NotConnected", "Not interested prospect called", "Urgent dialer fix"]);
+  it("narrows by kind, priority, reporter and area", async () => {
+    expect(titles(await app.inject({ method: "GET", url: "/api/planner?kind=idea", headers: headers("s-anna") }))).toEqual(["Loose idea", "Atlas idea", "No-area idea"]);
+    expect(titles(await app.inject({ method: "GET", url: "/api/planner?priority=urgent&priority=low", headers: headers("s-anna") }))).toEqual([
+      "Call back time",
+      "Urgent dialer fix",
+      "Loose idea",
+    ]);
+    expect(titles(await app.inject({ method: "GET", url: `/api/planner?by=Uability&${ALL}`, headers: headers("s-anna") }))).toEqual(["Not interested prospect called"]);
+    expect(titles(await app.inject({ method: "GET", url: "/api/planner?area=Main", headers: headers("s-anna") }))).toEqual([
+      "Calls marked NotConnected",
+      "Urgent dialer fix",
+      "Atlas idea",
+    ]);
+    // An empty area is the No area tab.
+    expect(titles(await app.inject({ method: "GET", url: "/api/planner?area=", headers: headers("s-anna") }))).toEqual(["Loose idea", "No-area idea"]);
+    // Filters combine.
+    expect(titles(await app.inject({ method: "GET", url: "/api/planner?area=Main&kind=bug&priority=high", headers: headers("s-anna") }))).toEqual([
+      "Calls marked NotConnected",
+    ]);
   });
 
-  it("refuses an unknown status or sort", async () => {
-    expect((await app.inject({ method: "GET", url: "/api/planner?status=done", headers: headers("s-anna") })).statusCode).toBe(400);
-    expect((await app.inject({ method: "GET", url: "/api/planner?sort=title", headers: headers("s-anna") })).statusCode).toBe(400);
+  it("counts each area tab under every filter but the tab itself, and keeps a tab whose count drops to 0", async () => {
+    const res = await app.inject({ method: "GET", url: "/api/planner?kind=bug&area=Queries", headers: headers("s-anna") });
+    const body = res.json() as Page;
+    expect(body.rows).toEqual([]);
+    expect(body.total).toBe(0);
+    expect(body.areas).toEqual([
+      { area: "Main", count: 2 },
+      { area: "Queries", count: 0 },
+      { area: "", count: 0 },
+    ]);
+    // The reporters list does not shrink as filters are picked.
+    expect(body.reporters).toEqual(["Internal", "Uability"]);
+  });
+
+  it("filters by a reported-date range, each end included, and by either end alone", async () => {
+    expect(titles(await app.inject({ method: "GET", url: "/api/planner?from=2026-11-10&to=2026-11-16", headers: headers("s-anna") }))).toEqual([
+      "Calls marked NotConnected",
+      "Urgent dialer fix",
+    ]);
+    expect(titles(await app.inject({ method: "GET", url: "/api/planner?from=2026-11-16", headers: headers("s-anna") }))).toEqual(["Call back time", "Calls marked NotConnected"]);
+    expect(titles(await app.inject({ method: "GET", url: "/api/planner?to=2026-11-02", headers: headers("s-anna") }))).toEqual(["Atlas idea", "No-area idea"]);
+  });
+
+  it("refuses a bad parameter with a message that names it", async () => {
+    const refused = async (q: string) => {
+      const res = await app.inject({ method: "GET", url: `/api/planner?${q}`, headers: headers("s-anna") });
+      expect(res.statusCode, q).toBe(400);
+      return (res.json() as { error: string }).error;
+    };
+    for (const q of ["page=0", "page=abc", "page=1.5", "page=-2"]) expect(await refused(q)).toBe("page must be a whole number from 1");
+    for (const q of ["status=done", "status=open", "status=all", "status=new&status=nope"]) {
+      expect(await refused(q)).toBe("status must be new, shaping, in_progress, needs_confirmation or closed");
+    }
+    expect(await refused("kind=task")).toBe("kind must be idea, bug or query");
+    expect(await refused("priority=critical")).toBe("priority must be urgent, high, medium or low");
+    expect(await refused("from=2026-02-30")).toBe("from must be a date written YYYY-MM-DD");
+    expect(await refused("to=15-Dec")).toBe("to must be a date written YYYY-MM-DD");
+    expect(await refused("from=2026-11-20&to=2026-11-10")).toBe("from must be on or before to");
+    expect(await refused(`by=${"x".repeat(201)}`)).toBe("by is longer than 200 characters");
+    expect(await refused(`area=${"x".repeat(201)}`)).toBe("area is longer than 200 characters");
+  });
+
+  it("ignores the old sort parameter", async () => {
+    const res = await app.inject({ method: "GET", url: "/api/planner?sort=priority", headers: headers("s-anna") });
+    expect(res.statusCode).toBe(200);
+    expect(titles(res)[0]).toBe("Call back time");
   });
 
   it("lets a viewer read the same list", async () => {
     const res = await app.inject({ method: "GET", url: "/api/planner", headers: headers("s-vic") });
     expect(res.statusCode).toBe(200);
-    const body = res.json() as { orgs: Array<{ id: string; role: string }>; groups: Group[] };
+    const body = res.json() as Page;
     expect(body.orgs).toEqual([{ id: id.acme, role: "viewer" }]);
-    expect(titles(body.groups)).toContain("Urgent dialer fix");
+    expect(body.rows.map((r) => r.title)).toContain("Urgent dialer fix");
   });
 
   it("never returns another organisation's items", async () => {
-    const acme = await app.inject({ method: "GET", url: "/api/planner?status=all", headers: headers("s-owner") });
-    expect(titles((acme.json() as { groups: Group[] }).groups)).not.toContain("Globex secret");
-    const globex = await app.inject({ method: "GET", url: "/api/planner?status=all", headers: headers("s-gus") });
-    expect(titles((globex.json() as { groups: Group[] }).groups)).toEqual(["Globex secret"]);
+    const acme = await app.inject({ method: "GET", url: `/api/planner?${ALL}`, headers: headers("s-owner") });
+    expect(titles(acme)).not.toContain("Globex secret");
+    expect((acme.json() as Page).reporters).not.toContain("Gus");
+    const globex = await app.inject({ method: "GET", url: `/api/planner?${ALL}`, headers: headers("s-gus") });
+    expect(titles(globex)).toEqual(["Globex secret"]);
+    expect((globex.json() as Page).areas).toEqual([{ area: "Main", count: 1 }]);
     // Asking for the other organisation by id finds nothing.
     const asked = await app.inject({ method: "GET", url: `/api/planner?orgId=${id.globex}`, headers: headers("s-anna") });
     expect(asked.statusCode).toBe(404);
@@ -179,8 +271,90 @@ describe("listing the planner", () => {
     expect(row.title).toBe("Globex secret");
   });
 
+  it("matches nothing of another organisation when a shared address carries its area or reporter", async () => {
+    // Globex's reporter, asked for by an acme member: no rows, no error.
+    const byGus = await app.inject({ method: "GET", url: `/api/planner?by=Gus&${ALL}`, headers: headers("s-anna") });
+    expect(byGus.statusCode).toBe(200);
+    expect((byGus.json() as Page).total).toBe(0);
+    // The same address opened by a Globex member scopes to Globex.
+    const sharedMain = "/api/planner?area=Main&kind=bug";
+    expect(titles(await app.inject({ method: "GET", url: sharedMain, headers: headers("s-gus") }))).toEqual(["Globex secret"]);
+    expect(titles(await app.inject({ method: "GET", url: sharedMain, headers: headers("s-anna") }))).toEqual(["Calls marked NotConnected", "Urgent dialer fix"]);
+    // Acme's reporter and area names, asked for by a Globex member, find nothing of acme.
+    expect((await app.inject({ method: "GET", url: "/api/planner?by=Internal", headers: headers("s-gus") })).json()).toMatchObject({ total: 0, rows: [] });
+    expect((await app.inject({ method: "GET", url: "/api/planner?area=Queries", headers: headers("s-gus") })).json()).toMatchObject({ total: 0, rows: [] });
+  });
+
   it("requires a session", async () => {
     expect((await app.inject({ method: "GET", url: "/api/planner" })).statusCode).toBe(401);
+  });
+});
+
+describe("pages and the Comments cell", () => {
+  const sess = "s-ivy";
+  let first = "";
+
+  beforeAll(async () => {
+    const d = deps.dbh.db;
+    const ivy = (await d.insert(users).values({ ghUserId: 7, login: "ivy", name: "Ivy Initech", encryptedOauthToken: encryptSecret("t", MASTER_KEY) }).returning())[0]!;
+    const initech = (await d.insert(orgs).values({ name: "initech" }).returning())[0]!;
+    await d.insert(memberships).values({ orgId: initech.id, userId: ivy.id, role: "member" });
+    await d.insert(sessions).values({ id: sess, userId: ivy.id, expiresAt: new Date(Date.now() + 3600_000) });
+    // 60 open items, one a day from 2026-01-01, so item 60 is the newest.
+    const base = Date.UTC(2026, 0, 1);
+    const values = Array.from({ length: 60 }, (_, i) => ({
+      orgId: initech.id,
+      area: "Ops",
+      title: `Item ${String(i + 1).padStart(2, "0")}`,
+      kind: "bug" as const,
+      priority: "medium" as const,
+      status: "new" as const,
+      reportedBy: "Ivy",
+      reportedOn: new Date(base + i * 86_400_000).toISOString().slice(0, 10),
+      createdAt: new Date(base + i * 1000),
+    }));
+    // Two items reported on the same day: the newer created comes first.
+    values.push(
+      { ...values[59]!, title: "Same day, older", createdAt: new Date(base + 100_000) },
+      { ...values[59]!, title: "Same day, newer", createdAt: new Date(base + 200_000) },
+    );
+    const inserted = await d.insert(plannerItems).values(values).returning({ id: plannerItems.id, title: plannerItems.title });
+    first = inserted.find((r) => r.title === "Same day, newer")!.id;
+    const t = (s: number) => new Date(base + s * 1000);
+    await d.insert(plannerComments).values([
+      { orgId: initech.id, itemId: first, entry: "comment", authorKind: "import", authorName: "Sheet import", body: "15-Dec: from the sheet", ordinal: 0, createdAt: t(10) },
+      { orgId: initech.id, itemId: first, entry: "comment", authorKind: "person", authorUserId: ivy.id, authorName: "Ivy Initech", body: "Newest comment", ordinal: 0, createdAt: t(20) },
+      // A status line is history, not a comment: newer, but not the cell's line.
+      { orgId: initech.id, itemId: first, entry: "status", authorKind: "person", authorUserId: ivy.id, authorName: "Ivy Initech", body: "Status: New → Shaping", fromStatus: "new", toStatus: "shaping", ordinal: 0, createdAt: t(30) },
+    ]);
+  });
+
+  it("answers 50 rows a page with the total, then the rest, newest reported then newest created first", async () => {
+    const one = (await app.inject({ method: "GET", url: "/api/planner", headers: headers(sess) })).json() as Page;
+    expect(one).toMatchObject({ total: 62, page: 1, pageSize: 50 });
+    expect(one.rows).toHaveLength(50);
+    expect(one.rows.slice(0, 4).map((r) => r.title)).toEqual(["Same day, newer", "Same day, older", "Item 60", "Item 59"]);
+    expect(one.areas).toEqual([{ area: "Ops", count: 62 }]);
+    const two = (await app.inject({ method: "GET", url: "/api/planner?page=2", headers: headers(sess) })).json() as Page;
+    expect(two).toMatchObject({ total: 62, page: 2 });
+    expect(two.rows.map((r) => r.title)).toEqual(Array.from({ length: 12 }, (_, i) => `Item ${String(12 - i).padStart(2, "0")}`));
+    const seen = new Set([...one.rows, ...two.rows].map((r) => r.id));
+    expect(seen.size).toBe(62);
+  });
+
+  it("answers an empty page past the last one, with the real total", async () => {
+    const res = await app.inject({ method: "GET", url: "/api/planner?page=9", headers: headers(sess) });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ rows: [], total: 62, page: 9 });
+  });
+
+  it("carries the newest comment and the count of comments, leaving status lines out", async () => {
+    const row = ((await app.inject({ method: "GET", url: "/api/planner", headers: headers(sess) })).json() as Page).rows[0]!;
+    expect(row.id).toBe(first);
+    expect(row.commentLines).toBe(2);
+    // Every log entry still counts for the panel.
+    expect(row.commentCount).toBe(3);
+    expect(row.latestComment).toEqual({ body: "Newest comment", author: "Ivy Initech", authorKind: "person", createdAt: new Date(Date.UTC(2026, 0, 1) + 20_000).toISOString() });
   });
 });
 
@@ -218,7 +392,7 @@ describe("adding an item", () => {
       orgId: id.acme,
     });
     const list = await app.inject({ method: "GET", url: "/api/planner", headers: headers("s-owner") });
-    expect(titles((list.json() as { groups: Group[] }).groups)).toContain("Callback time not followed");
+    expect(titles(list)).toContain("Callback time not followed");
   });
 
   it("defaults priority to Medium, with no project and no area, and falls back to the login", async () => {
@@ -301,7 +475,7 @@ describe("editing an item", () => {
     // "Shown to everyone": the reporter and a viewer see the edit in their own list.
     for (const sess of ["s-anna", "s-vic"]) {
       const list = await app.inject({ method: "GET", url: "/api/planner", headers: headers(sess) });
-      const seen = (list.json() as { groups: Group[] }).groups.flatMap((g) => g.areas.flatMap((a) => a.items)).find((i) => i.id === itemId);
+      const seen = rowsOf(list).find((i) => i.id === itemId);
       expect(seen).toMatchObject({ title: "Ben's better wording", priority: "urgent", projectName: "Atlas", area: "Queries", reportedBy: "Anna Member" });
     }
     const cleared =await app.inject({ method: "PATCH", url: `/api/planner/${itemId}`, headers: headers("s-owner"), payload: { projectId: null, area: null } });
@@ -445,8 +619,8 @@ describe("importing a sheet tab", () => {
     ]);
 
     // InProgress reads as In progress; the list shows the imported items.
-    const list = await app.inject({ method: "GET", url: "/api/planner?status=all", headers: headers("s-anna") });
-    const all = (list.json() as { groups: Group[] }).groups.flatMap((g) => g.areas.flatMap((a) => a.items));
+    const list = await app.inject({ method: "GET", url: `/api/planner?${ALL}`, headers: headers("s-anna") });
+    const all = rowsOf(list);
     expect(all.find((i) => i.title === "Imported: callback time")?.status).toBe("in_progress");
     expect(all.find((i) => i.title === "Imported: calls marked NotConnected")).toMatchObject({ projectName: "Beacon", area: "Main" });
 
@@ -547,7 +721,7 @@ describe("status by hand", () => {
     expect(row.authorUserId).toBe(uid.anna);
 
     const list = await app.inject({ method: "GET", url: "/api/planner", headers: headers("s-anna") });
-    expect(titles((list.json() as { groups: Group[] }).groups)).not.toContain("Close me by hand");
+    expect(titles(list)).not.toContain("Close me by hand");
   });
 
   it("closes an item in Needs confirmation by hand (QA: the spec's exact starting status)", async () => {
@@ -560,7 +734,7 @@ describe("status by hand", () => {
     const log = (await readItem(itemId)).comments;
     expect(log.at(-1)).toMatchObject({ entry: "status", author: "Anna Member", fromStatus: "needs_confirmation", toStatus: "closed" });
     const list = await app.inject({ method: "GET", url: "/api/planner", headers: headers("s-ben") });
-    expect(titles((list.json() as { groups: Group[] }).groups)).not.toContain("Confirm then close");
+    expect(titles(list)).not.toContain("Confirm then close");
   });
 
   it("lets a person set any of the five statuses, logging each change once", async () => {
@@ -642,9 +816,9 @@ describe("deleting an item", () => {
     expect(res.statusCode).toBe(200);
     expect(await deps.dbh.db.select().from(plannerComments).where(eq(plannerComments.itemId, itemId))).toEqual([]);
     for (const s of ["s-anna", "s-ben", "s-vic"]) {
-      const list = await app.inject({ method: "GET", url: "/api/planner?status=all", headers: headers(s) });
+      const list = await app.inject({ method: "GET", url: `/api/planner?${ALL}`, headers: headers(s) });
       expect(list.statusCode).toBe(200);
-      expect(titles((list.json() as { groups: Group[] }).groups)).not.toContain("Admin deletes me");
+      expect(titles(list)).not.toContain("Admin deletes me");
       const one = await app.inject({ method: "GET", url: `/api/planner/${itemId}`, headers: headers(s) });
       expect(one.statusCode).toBe(404);
     }

@@ -48,7 +48,7 @@ graph TD
 ## Task 1 — Planner list: a page of rows with filters and area counts
 
 **Repo:** software-factory-view. **Depends on:** nothing.
-**Sub-issue:** #254.
+**Sub-issue:** #254. **Done:** implemented on `factory/254-planner-list-rows`.
 
 Change the planner list route so it returns one page of flat rows instead of
 groups by project and area:
