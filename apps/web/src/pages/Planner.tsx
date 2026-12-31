@@ -1,9 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState, type FormEvent } from "react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api.js";
 import { Banner } from "../components/Banner.js";
-import { SegmentedTabs } from "../components/SegmentedTabs.js";
 import { Sheet } from "../components/Sheet.js";
 import { isOrgAdminRole } from "../lib/labels.js";
 import {
@@ -11,114 +10,97 @@ import {
   PLANNER_KIND_LABEL,
   PLANNER_PRIORITIES,
   PLANNER_PRIORITY_LABEL,
-  PLANNER_SORTS,
   PLANNER_STATUSES,
   TITLE_REQUIRED_MESSAGE,
   canWritePlanner,
   formatReportedOn,
-  groupPlannerRows,
-  parseSort,
+  parsePage,
   plannerListPath,
-  parseStatusFilter,
   plannerStatusLabel,
-  type PlannerStatusFilter,
+  type PlannerTab,
 } from "../lib/planner.js";
 import type { PlannerComment, PlannerItem, PlannerItemView, PlannerKind, PlannerListPage, PlannerPriority, PlannerStatus } from "../types.js";
+import { PlannerGrid } from "./PlannerGrid.js";
 import { NEW_PRODUCT, targetOptions, type Target as ShapeTarget } from "./Shape.js";
 
 /**
- * Planner — the team's ideas, bugs and queries in one list (epic #210, task 4;
- * design "Task 4"). Grouped by project, then area, as the API returns them;
- * sorted by priority, status or reported date; closed items hidden until the
- * status filter asks for them (design D4).
+ * Planner — the team's ideas, bugs and queries as one grid in the sheet's
+ * column order (epic #252, Task 4; design "Task 4"), with a tab per area and
+ * 50 rows a page, newest reported first. The grid itself is PlannerGrid.tsx.
+ * The tab and the page live in the page address (design D2, D8), so opening
+ * an item at /planner/:id and closing it again comes back to the same view.
+ * Closed items stay hidden until the header filters task lets a person ask
+ * for them.
  *
- * Writing controls (task 5, design "Task 5"): members, admins and owners get
- * an add form, editable fields, the comment box and the status control;
- * admins and owners also get Delete (design D3). A viewer sees none of them.
- * The server checks the same rule, so a hidden control is never the only
- * guard. Every write invalidates ["planner"] and the open item.
+ * The side panel (epic #210, tasks 5 and 8): members, admins and owners get
+ * the edit form (with project and area, which the grid has no column for),
+ * the comment box, the status control and Shape this / Investigate this;
+ * admins and owners also get Delete (design D3). A viewer sees the same grid
+ * and the panel without any of them. The server checks the same rule, so a
+ * hidden control is never the only guard. Every write invalidates ["planner"]
+ * and the open item, so a new comment shows in the Comments cell and a moved
+ * item leaves its tab.
  *
- * Import (task 10, design "Task 10"): admins and owners get "Import from
- * sheet", which sends one tab's CSV to the import route and shows its report.
+ * Import (epic #210, task 10): admins and owners get "Import from sheet",
+ * which sends one tab's CSV to the import route and shows its report.
  * Members and viewers never see it; the server refuses them anyway (D3).
- *
- * Shape this / Investigate this (task 8, design "Task 8"): a writer starts a
- * conversation from the item in a repository they pick, the item's project
- * offered first. The item shows who started its conversation; only that
- * person gets a link to open it (the conversation stays private).
- *
- * Sort and filter live in the URL, so opening an item at /planner/:id and
- * closing it again comes back to the same list.
  */
 export function PlannerPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const status = parseStatusFilter(params.get("status"));
-  const sort = parseSort(params.get("sort"));
+  const area = params.get("area");
+  const page = parsePage(params.get("page"));
   const search = params.toString() ? `?${params.toString()}` : "";
+  const path = plannerListPath(area, page);
 
-  // The API answers one page of flat rows (epic #252, Task 1); the page keeps
-  // its grouped look by grouping and sorting that page here until the grid
-  // replaces it. The sort no longer goes to the API.
   const list = useQuery({
-    queryKey: ["planner", status],
-    queryFn: () => api.get<PlannerListPage>(plannerListPath(status)),
+    queryKey: ["planner", path],
+    queryFn: () => api.get<PlannerListPage>(path),
+    placeholderData: keepPreviousData,
   });
 
-  function setParam(key: "status" | "sort", value: string, fallback: string) {
+  function chooseArea(tab: PlannerTab) {
     const next = new URLSearchParams(params);
-    if (value === fallback) next.delete(key);
-    else next.set(key, value);
-    setParams(next, { replace: true });
+    if (tab.area === null) next.delete("area");
+    else next.set("area", tab.area);
+    // A new tab starts at page 1 (design D8).
+    next.delete("page");
+    setParams(next);
   }
 
-  const groups = list.data ? groupPlannerRows(list.data.rows, sort) : [];
-  const empty = list.isSuccess && groups.length === 0;
-  // The organisation a new item goes to when no project is chosen: the first
-  // one where this person may write. With a project, the API uses its organisation.
-  const writableOrg = list.data?.orgs.find((o) => canWritePlanner(o.role))?.id ?? null;
-  const areas = [...new Set(groups.flatMap((g) => g.areas.map((a) => a.area)).filter((a) => a !== ""))].sort();
+  function choosePage(p: number) {
+    const next = new URLSearchParams(params);
+    if (p <= 1) next.delete("page");
+    else next.set("page", String(p));
+    setParams(next);
+  }
+
+  // A page past the last one (after a delete, or a stale address) answers no
+  // rows with the real total; step back to the last page (design "Failure modes").
+  const data = list.data;
+  const lastPage = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
+  const pastEnd = !!data && !list.isPlaceholderData && data.rows.length === 0 && data.total > 0 && page > lastPage;
+  useEffect(() => {
+    if (pastEnd) choosePage(lastPage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pastEnd, lastPage]);
+
+  const areas = (data?.areas ?? []).map((a) => a.area).filter((a) => a !== "");
   // The organisation an import without a project goes to: the first one this
   // person administers. With a project, the API uses the project's organisation.
-  const adminOrg = list.data?.orgs.find((o) => isOrgAdminRole(o.role))?.id ?? null;
-  const [adding, setAdding] = useState(false);
+  const adminOrg = data?.orgs.find((o) => isOrgAdminRole(o.role))?.id ?? null;
   const [importing, setImporting] = useState(false);
 
   return (
     <div className="planner-page">
       <h1>Planner</h1>
-      <p className="muted">The team's ideas, bugs and queries, by project and area.</p>
-      {writableOrg && (
-        <button type="button" className="primary" onClick={() => setAdding(true)}>
-          Add item
-        </button>
-      )}
+      <p className="muted">The team's ideas, bugs and queries, by area.</p>
       {adminOrg && (
         <button type="button" onClick={() => setImporting(true)}>
           Import from sheet
         </button>
       )}
-
-      <div className="planner-controls">
-        <label>
-          Status
-          <select
-            aria-label="Status filter"
-            value={status}
-            onChange={(e) => setParam("status", e.target.value, "open")}
-          >
-            <option value="open">Open</option>
-            {PLANNER_STATUSES.map((s) => (
-              <option key={s.code} value={s.code}>
-                {s.label}
-              </option>
-            ))}
-            <option value="all">All</option>
-          </select>
-        </label>
-        <SegmentedTabs ariaLabel="Sort by" items={PLANNER_SORTS} value={sort} onChange={(v) => setParam("sort", v, "priority")} />
-      </div>
 
       {list.isError && (
         <Banner tone="error" technical={(list.error as ApiError).message}>
@@ -126,51 +108,11 @@ export function PlannerPage() {
         </Banner>
       )}
       {list.isLoading && <p className="muted">Loading…</p>}
-      {empty && <p className="muted">{emptyText(status)}</p>}
-
-      {groups.map((g) => (
-        <section className="planner-project" key={g.projectId ?? "none"} aria-label={g.projectName ?? "No project"}>
-          <h2>{g.projectName ?? "No project"}</h2>
-          {g.areas.map((a) => (
-            <div className="planner-area" key={a.area}>
-              <h3>{a.area || "No area"}</h3>
-              <ul className="planner-rows">
-                {a.items.map((item) => (
-                  <PlannerRow key={item.id} item={item} search={search} />
-                ))}
-              </ul>
-            </div>
-          ))}
-        </section>
-      ))}
+      {data && <PlannerGrid data={data} area={area} page={page} search={search} onArea={chooseArea} onPage={choosePage} />}
 
       {id && <PlannerItemSheet id={id} areas={areas} onClose={() => navigate(`/planner${search}`)} />}
-      {adding && writableOrg && <AddItemSheet orgId={writableOrg} areas={areas} onClose={() => setAdding(false)} />}
       {importing && adminOrg && <ImportSheet orgId={adminOrg} onClose={() => setImporting(false)} />}
     </div>
-  );
-}
-
-function emptyText(status: PlannerStatusFilter): string {
-  if (status === "open") return "No open items. Choose Closed or All in the status filter to see closed ones.";
-  if (status === "all") return "No items yet.";
-  return `No items are ${plannerStatusLabel(status)}.`;
-}
-
-function PlannerRow({ item, search }: { item: PlannerItem; search: string }) {
-  return (
-    <li className={`planner-row planner-status-${item.status}`}>
-      <Link to={`/planner/${item.id}${search}`}>
-        <span className="planner-title">{item.title}</span>
-        <span className="planner-meta">
-          <span className="chip">{PLANNER_KIND_LABEL[item.kind]}</span>
-          <span className={`chip planner-priority-${item.priority}`}>{PLANNER_PRIORITY_LABEL[item.priority]}</span>
-          <span className="badge">{plannerStatusLabel(item.status)}</span>
-          <span>{item.reportedBy}</span>
-          <span>{formatReportedOn(item.reportedOn)}</span>
-        </span>
-      </Link>
-    </li>
   );
 }
 
@@ -187,7 +129,7 @@ function useProjects(): Array<{ id: string; name: string }> {
   return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** The fields an add or an edit sends. */
+/** The fields an edit sends. */
 interface ItemFields {
   title: string;
   kind: PlannerKind;
@@ -197,8 +139,8 @@ interface ItemFields {
 }
 
 /**
- * Title, kind, priority, project and area — the add form and the edit form
- * share it. An empty title shows the message without calling the API
+ * Title, kind, priority, project and area — the side panel's edit form. The
+ * grid has no project or area column, so this is where both change. An empty title shows the message without calling the API
  * (spec "Title is required"); an API refusal shows the API's own message.
  */
 function ItemForm({
@@ -304,38 +246,6 @@ function sentence(msg: string): string {
 function errorText(e: unknown): string | null {
   if (!e) return null;
   return e instanceof ApiError ? e.message : "Something went wrong. Try again.";
-}
-
-/** "Add item": a new item starts at New, reported by the person, today (the API sets those). */
-function AddItemSheet({ orgId, areas, onClose }: { orgId: string; areas: string[]; onClose: () => void }) {
-  const qc = useQueryClient();
-  const add = useMutation({
-    mutationFn: (f: ItemFields) =>
-      api.post<{ item: PlannerItem }>("/api/planner", {
-        title: f.title,
-        kind: f.kind,
-        priority: f.priority,
-        area: f.area,
-        // With a project the API takes its organisation; without one, this person's.
-        ...(f.projectId ? { projectId: f.projectId } : { orgId }),
-      }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["planner"] });
-      onClose();
-    },
-  });
-  return (
-    <Sheet title="Add item" onClose={onClose}>
-      <ItemForm
-        initial={{ title: "", kind: "idea", priority: "medium", projectId: "", area: "" }}
-        areas={areas}
-        submitLabel="Add item"
-        busy={add.isPending}
-        error={errorText(add.error)}
-        onSubmit={(f) => add.mutate(f)}
-      />
-    </Sheet>
-  );
 }
 
 /** One item over the list: its fields, the controls the person's role allows, and its log. */

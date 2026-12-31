@@ -1,4 +1,4 @@
-import type { PlannerKind, PlannerPriority, PlannerRow, PlannerStatus } from "../types.js";
+import type { PlannerKind, PlannerListPage, PlannerPriority, PlannerRow, PlannerStatus } from "../types.js";
 
 /**
  * Planner words (epic #210, design "Data model"). The API sends codes; the
@@ -23,76 +23,70 @@ export function plannerStatusLabel(code: string): string {
   return PLANNER_STATUSES.find((s) => s.code === code)?.label ?? code;
 }
 
-/** The list's status filter: open (everything but Closed, the default), one status, or all (design D4). */
-export type PlannerStatusFilter = "open" | "all" | PlannerStatus;
-
-export function parseStatusFilter(v: string | null): PlannerStatusFilter {
-  if (v === "all" || PLANNER_STATUSES.some((s) => s.code === v)) return v as PlannerStatusFilter;
-  return "open";
-}
-
-export type PlannerSort = "priority" | "status" | "reported";
-
-export const PLANNER_SORTS: Array<{ id: PlannerSort; label: string }> = [
-  { id: "priority", label: "Priority" },
-  { id: "status", label: "Status" },
-  { id: "reported", label: "Reported date" },
-];
-
-export function parseSort(v: string | null): PlannerSort {
-  return PLANNER_SORTS.some((s) => s.id === v) ? (v as PlannerSort) : "priority";
+/** One area tab over the grid (epic #252, design D2): All, an area by name, or No area. */
+export interface PlannerTab {
+  /** Stable id for the tab control. */
+  id: string;
+  label: string;
+  /** The `area` the address and the list request carry; null = All (no area parameter). */
+  area: string | null;
+  count: number;
 }
 
 /**
- * The list request for the current status choice (epic #252, Task 1). The
- * API takes repeated `status` values and hides Closed when none is given, so
- * Open sends none, All sends every status, and one status sends that one.
- * The grid page task replaces this with the page address's own filters.
+ * The area tabs for the list's `areas` (design "Task 4"): All first, only when
+ * there is more than one tab, then each area as the API orders them (by name,
+ * "No area" last). Each count is the API's; All's is their sum (design D3).
  */
-export function plannerListPath(status: PlannerStatusFilter): string {
-  const q = new URLSearchParams({ page: "1" });
-  if (status === "all") for (const s of PLANNER_STATUSES) q.append("status", s.code);
-  else if (status !== "open") q.append("status", status);
+export function plannerTabs(areas: PlannerListPage["areas"]): PlannerTab[] {
+  const tabs: PlannerTab[] = areas.map((a) => ({
+    id: a.area === "" ? "none" : `area:${a.area}`,
+    label: a.area === "" ? "No area" : a.area,
+    area: a.area,
+    count: a.count,
+  }));
+  if (tabs.length <= 1) return tabs;
+  return [{ id: "all", label: "All", area: null, count: tabs.reduce((n, t) => n + t.count, 0) }, ...tabs];
+}
+
+/**
+ * The tab the address chooses. No `area` opens the first tab: All, or the one
+ * area when there is only one (the two list the same items, design D2). An
+ * area the organisation does not use chooses no tab.
+ */
+export function selectedTab(tabs: PlannerTab[], area: string | null): PlannerTab | undefined {
+  if (area === null) return tabs[0];
+  return tabs.find((t) => t.area === area);
+}
+
+/** The page address's 1-based `page`; anything else is page 1. */
+export function parsePage(v: string | null): number {
+  const n = v !== null && /^\d+$/.test(v) ? Number(v) : 1;
+  return n >= 1 ? n : 1;
+}
+
+/**
+ * The list request for the page address (design "API contract"): the page
+ * and the area tab. No status is sent, so Closed stays hidden; the header
+ * filters task adds the rest of the address's filters here.
+ */
+export function plannerListPath(area: string | null, page: number): string {
+  const q = new URLSearchParams({ page: String(page) });
+  if (area !== null) q.set("area", area);
   return `/api/planner?${q.toString()}`;
 }
 
-const PRIORITY_RANK: Record<PlannerPriority, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
-
 /**
- * The grouped look the page keeps until the grid replaces it (epic #252,
- * Task 1): projects by name with "No project" last, areas by name with "No
- * area" last, rows by the chosen sort and then newest reported, then title.
- * The API now answers flat rows, so the grouping and sort happen here.
+ * What a row's Comments cell shows (design D6, D7): the newest comment, a
+ * person's with its date first and an imported line alone (its text already
+ * starts with the sheet's date), and how many more there are. Null when the
+ * item has no comment; status lines never count.
  */
-export function groupPlannerRows(
-  rows: PlannerRow[],
-  sort: PlannerSort,
-): Array<{ projectId: string | null; projectName: string | null; areas: Array<{ area: string; items: PlannerRow[] }> }> {
-  const statusRank = (s: PlannerStatus) => PLANNER_STATUSES.findIndex((x) => x.code === s);
-  const cmp = (a: PlannerRow, b: PlannerRow): number => {
-    const d =
-      sort === "priority" ? PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] : sort === "status" ? statusRank(a.status) - statusRank(b.status) : 0;
-    if (d !== 0) return d;
-    if (a.reportedOn !== b.reportedOn) return a.reportedOn < b.reportedOn ? 1 : -1;
-    return a.title.localeCompare(b.title);
-  };
-  const lastWhenEmpty = (a: string, b: string) => (a === "" ? (b === "" ? 0 : 1) : b === "" ? -1 : a.localeCompare(b));
-  const byProject = new Map<string, { projectId: string | null; projectName: string | null; areas: Map<string, PlannerRow[]> }>();
-  for (const r of rows) {
-    const key = r.projectId ?? "";
-    let g = byProject.get(key);
-    if (!g) byProject.set(key, (g = { projectId: r.projectId, projectName: r.projectName, areas: new Map() }));
-    const list = g.areas.get(r.area) ?? [];
-    list.push(r);
-    g.areas.set(r.area, list);
-  }
-  return [...byProject.values()]
-    .sort((a, b) => lastWhenEmpty(a.projectName ?? "", b.projectName ?? ""))
-    .map((g) => ({
-      projectId: g.projectId,
-      projectName: g.projectName,
-      areas: [...g.areas.entries()].sort(([a], [b]) => lastWhenEmpty(a, b)).map(([area, items]) => ({ area, items: [...items].sort(cmp) })),
-    }));
+export function commentCellText(row: Pick<PlannerRow, "latestComment" | "commentLines">): { text: string; more: number } | null {
+  const c = row.latestComment;
+  if (!c) return null;
+  const text = c.authorKind === "import" ? c.body : `${formatReportedOn(c.createdAt.slice(0, 10))} — ${c.body}`;
+  return { text: text.replace(/\s+/g, " ").trim(), more: Math.max(0, row.commentLines - 1) };
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

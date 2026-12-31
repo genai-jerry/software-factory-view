@@ -130,7 +130,7 @@ tries to import*.
 ## Task 4 — Planner page: the grid, area tabs and pages
 
 **Repo:** software-factory-view. **Depends on:** Task 1.
-**Sub-issue:** #257.
+**Sub-issue:** #257. **Done:** implemented on `factory/257-planner-grid`.
 
 Rebuild the Planner page as one grid in the sheet's column order. Image 1
 attached to the epic is the sheet the grid follows; image 2 is today's page,
