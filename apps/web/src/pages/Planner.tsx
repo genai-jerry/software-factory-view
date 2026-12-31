@@ -14,11 +14,10 @@ import {
   TITLE_REQUIRED_MESSAGE,
   canWritePlanner,
   formatReportedOn,
-  parsePage,
-  plannerListPath,
   plannerStatusLabel,
   type PlannerTab,
 } from "../lib/planner.js";
+import { plannerListPath, readFilters, withFilter, writeFilters, type PlannerFilters } from "../lib/planner-filters.js";
 import type { PlannerComment, PlannerItem, PlannerItemView, PlannerKind, PlannerListPage, PlannerPriority, PlannerStatus } from "../types.js";
 import { PlannerGrid } from "./PlannerGrid.js";
 import { NEW_PRODUCT, targetOptions, type Target as ShapeTarget } from "./Shape.js";
@@ -29,8 +28,9 @@ import { NEW_PRODUCT, targetOptions, type Target as ShapeTarget } from "./Shape.
  * 50 rows a page, newest reported first. The grid itself is PlannerGrid.tsx.
  * The tab and the page live in the page address (design D2, D8), so opening
  * an item at /planner/:id and closing it again comes back to the same view.
- * Closed items stay hidden until the header filters task lets a person ask
- * for them.
+ * Every header filter and the search term live in the address too (Task 5),
+ * so a shared address opens the same view; Closed stays hidden until the
+ * Status filter picks it.
  *
  * The side panel (epic #210, tasks 5 and 8): members, admins and owners get
  * the edit form (with project and area, which the grid has no column for),
@@ -49,10 +49,11 @@ export function PlannerPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const area = params.get("area");
-  const page = parsePage(params.get("page"));
+  const filters = readFilters(params);
+  const { area, page } = filters;
   const search = params.toString() ? `?${params.toString()}` : "";
-  const path = plannerListPath(area, page);
+  // The request carries exactly the address's filters (design "Task 5").
+  const path = plannerListPath(filters);
 
   const list = useQuery({
     queryKey: ["planner", path],
@@ -60,20 +61,21 @@ export function PlannerPage() {
     placeholderData: keepPreviousData,
   });
 
+  function show(next: PlannerFilters) {
+    setParams(writeFilters(next));
+  }
+
+  // A filter, the term or a new tab starts at page 1 (design D8).
+  function changeFilters(change: Partial<Omit<PlannerFilters, "page">>) {
+    show(withFilter(filters, change));
+  }
+
   function chooseArea(tab: PlannerTab) {
-    const next = new URLSearchParams(params);
-    if (tab.area === null) next.delete("area");
-    else next.set("area", tab.area);
-    // A new tab starts at page 1 (design D8).
-    next.delete("page");
-    setParams(next);
+    changeFilters({ area: tab.area });
   }
 
   function choosePage(p: number) {
-    const next = new URLSearchParams(params);
-    if (p <= 1) next.delete("page");
-    else next.set("page", String(p));
-    setParams(next);
+    show({ ...filters, page: Math.max(1, p) });
   }
 
   // A page past the last one (after a delete, or a stale address) answers no
@@ -108,7 +110,9 @@ export function PlannerPage() {
         </Banner>
       )}
       {list.isLoading && <p className="muted">Loading…</p>}
-      {data && <PlannerGrid data={data} area={area} page={page} search={search} onArea={chooseArea} onPage={choosePage} />}
+      {data && (
+        <PlannerGrid data={data} filters={filters} search={search} onArea={chooseArea} onPage={choosePage} onFilters={changeFilters} />
+      )}
 
       {id && <PlannerItemSheet id={id} areas={areas} onClose={() => navigate(`/planner${search}`)} />}
       {importing && adminOrg && <ImportSheet orgId={adminOrg} onClose={() => setImporting(false)} />}
