@@ -1,6 +1,8 @@
 /**
  * Newer / older buttons for a list shown a page at a time, with where you are
  * ("6–10 of 23"). Renders nothing when everything fits on one page.
+ * `showPages` adds "Page 2 of 3" for a list long enough to count in pages
+ * (the Planner grid, epic #252).
  */
 export function Pager({
   page,
@@ -10,6 +12,7 @@ export function Pager({
   label,
   prev = "‹ Newer",
   next = "Older ›",
+  showPages = false,
 }: {
   page: number;
   size: number;
@@ -18,6 +21,7 @@ export function Pager({
   label: string;
   prev?: string;
   next?: string;
+  showPages?: boolean;
 }) {
   const pages = Math.ceil(total / size);
   if (pages <= 1) return null;
@@ -28,6 +32,11 @@ export function Pager({
       <button type="button" className="secondary" disabled={page === 0} onClick={() => onPage(page - 1)}>
         {prev}
       </button>
+      {showPages && (
+        <span>
+          Page {page + 1} of {pages}
+        </span>
+      )}
       <span className="muted">
         {from}–{to} of {total}
       </span>
