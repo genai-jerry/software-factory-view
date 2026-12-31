@@ -167,6 +167,15 @@ describe("listing the planner", () => {
     expect((all.json() as Page).total).toBe(7);
   });
 
+  it("lists only In progress and Needs confirmation when the status filter picks those two (QA: the spec's exact pick)", async () => {
+    const res = await app.inject({ method: "GET", url: "/api/planner?status=in_progress&status=needs_confirmation", headers: headers("s-anna") });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as Page;
+    expect(body.rows.map((r) => r.title)).toEqual(["Calls marked NotConnected", "Loose idea"]);
+    expect(body.rows.map((r) => r.status)).toEqual(["in_progress", "needs_confirmation"]);
+    expect(body.total).toBe(2);
+  });
+
   it("narrows by kind, priority, reporter and area", async () => {
     expect(titles(await app.inject({ method: "GET", url: "/api/planner?kind=idea", headers: headers("s-anna") }))).toEqual(["Loose idea", "Atlas idea", "No-area idea"]);
     expect(titles(await app.inject({ method: "GET", url: "/api/planner?priority=urgent&priority=low", headers: headers("s-anna") }))).toEqual([
