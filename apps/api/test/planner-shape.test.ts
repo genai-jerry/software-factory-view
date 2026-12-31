@@ -114,8 +114,8 @@ async function logOf(itemId: string) {
 
 describe("starting a conversation from a planner item", () => {
   it("shapes an idea in the picked repository and moves the item to Shaping (Shaping an idea)", async () => {
-    // A conflicting kind in the body is ignored: the item's kind decides the lane.
-    const res = await start("s-anna", { repoId: id.repo, plannerItemId: id["Callback reminders"], kind: "investigate", title: "ignored" });
+    // With no lane picked, the item's kind decides; its title names the conversation.
+    const res = await start("s-anna", { repoId: id.repo, plannerItemId: id["Callback reminders"], title: "ignored" });
     expect(res.statusCode).toBe(200);
     const convId = (res.json() as { id: string }).id;
     const conv = (await deps.dbh.db.select().from(shapeConversations).where(eq(shapeConversations.id, convId)))[0]!;
@@ -136,7 +136,7 @@ describe("starting a conversation from a planner item", () => {
     expect((asAnna.json() as { item: { conversation: { mine: boolean } } }).item.conversation.mine).toBe(true);
   });
 
-  it("investigates a bug, and a query is shaped (Investigating a bug)", async () => {
+  it("investigates a bug, and the person's pick wins over the kind (Investigating a bug)", async () => {
     const bug = await start("s-anna", { projectId: id.beacon, plannerItemId: id["Calls marked NotConnected"] });
     expect(bug.statusCode).toBe(200);
     const bugConv = (await deps.dbh.db.select().from(shapeConversations).where(eq(shapeConversations.id, (bug.json() as { id: string }).id)))[0]!;
@@ -147,7 +147,7 @@ describe("starting a conversation from a planner item", () => {
     const query = await start("s-anna", { repoId: id.repo, plannerItemId: id["Call back time"], kind: "investigate" });
     expect(query.statusCode).toBe(200);
     const qConv = (await deps.dbh.db.select().from(shapeConversations).where(eq(shapeConversations.id, (query.json() as { id: string }).id)))[0]!;
-    expect(qConv.kind).toBe("shape");
+    expect(qConv.kind).toBe("investigate");
   });
 
   it("opens the linked conversation to the team (conversations are shared across the team)", async () => {

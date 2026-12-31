@@ -729,8 +729,10 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
         return reply.code(409).send(await linkHolder(item.conversationId, item.conversationUserId));
       }
     }
-    // An item's kind wins over the body's: a bug is investigated, an idea or a query is shaped.
-    const kind: Kind = item ? (item.kind === "bug" ? "investigate" : "shape") : kindOf(req.body?.kind);
+    // From an item, the person's pick of Shape or Investigate; without one, a
+    // bug is investigated and an idea or a query is shaped.
+    const picked = req.body?.kind;
+    const kind: Kind = !item ? kindOf(picked) : picked === "shape" || picked === "investigate" ? picked : item.kind === "bug" ? "investigate" : "shape";
     if (kind === "sim-run") return startSimRunTalk(ctx, req.body ?? {}, reply);
     if (kind === "tests") {
       // About a project's tests, or one case of them: the project's repositories are checked out together.
