@@ -358,6 +358,129 @@ describe("pages and the Comments cell", () => {
   });
 });
 
+describe("text search over titles and comments", () => {
+  // Spec scenario: Text search (openspec 252-planner-spreadsheet-grid, Task 2).
+  const sess = "s-wes";
+  const sid: Record<string, string> = {};
+  const search = async (q: string, extra = "", who = sess) => {
+    const res = await app.inject({ method: "GET", url: `/api/planner?q=${encodeURIComponent(q)}${extra}`, headers: headers(who) });
+    expect(res.statusCode, q).toBe(200);
+    return res.json() as Page;
+  };
+
+  beforeAll(async () => {
+    const d = deps.dbh.db;
+    const wes = (await d.insert(users).values({ ghUserId: 8, login: "wes", name: "Wes Wayne", encryptedOauthToken: encryptSecret("t", MASTER_KEY) }).returning())[0]!;
+    const wayne = (await d.insert(orgs).values({ name: "wayne" }).returning())[0]!;
+    const stark = (await d.insert(orgs).values({ name: "stark" }).returning())[0]!;
+    const tony = (await d.insert(users).values({ ghUserId: 9, login: "tony", name: "Tony Stark", encryptedOauthToken: encryptSecret("t", MASTER_KEY) }).returning())[0]!;
+    await d.insert(memberships).values([
+      { orgId: wayne.id, userId: wes.id, role: "member" },
+      { orgId: stark.id, userId: tony.id, role: "member" },
+    ]);
+    const exp = new Date(Date.now() + 3600_000);
+    await d.insert(sessions).values([
+      { id: sess, userId: wes.id, expiresAt: exp },
+      { id: "s-tony", userId: tony.id, expiresAt: exp },
+    ]);
+    const base = { kind: "bug" as const, priority: "high" as const, status: "new" as const, reportedBy: "Learnathon" };
+    const items = await d
+      .insert(plannerItems)
+      .values([
+        { ...base, orgId: wayne.id, area: "Main", title: "WhatsApp msg - no reply msg is not being sent", reportedOn: "2026-12-15" },
+        { ...base, orgId: wayne.id, area: "Main", title: "Zoho Calendar Integration", reportedOn: "2026-12-14" },
+        { ...base, orgId: wayne.id, area: "Leads", title: "WA follow up not working", reportedOn: "2026-12-26" },
+        { ...base, orgId: wayne.id, area: "Leads", title: "Dates revert to last 7 days", reportedOn: "2026-12-23" },
+        { ...base, orgId: wayne.id, area: "Main", title: "Discount is 100% off", reportedOn: "2026-12-10" },
+        { ...base, orgId: wayne.id, area: "Main", title: "Rename lead_status column", reportedOn: "2026-12-09" },
+        { ...base, orgId: wayne.id, area: "Main", title: "Closed whatsapp item", status: "closed", reportedOn: "2026-12-01" },
+        { ...base, orgId: stark.id, area: "Main", title: "Stark WhatsApp secret", reportedOn: "2026-12-20" },
+      ])
+      .returning({ id: plannerItems.id, title: plannerItems.title, orgId: plannerItems.orgId });
+    for (const it of items) sid[it.title] = it.id;
+    const c = (title: string, entry: "comment" | "status", body: string, ordinal = 0) => ({
+      orgId: items.find((i) => i.title === title)!.orgId,
+      itemId: sid[title]!,
+      entry,
+      authorKind: "import" as const,
+      authorName: "Sheet import",
+      body,
+      ordinal,
+      ...(entry === "status" ? { fromStatus: "new" as const, toStatus: "shaping" as const } : {}),
+    });
+    await d.insert(plannerComments).values([
+      // A match in a comment only: the title says nothing of WhatsApp.
+      c("Zoho Calendar Integration", "comment", "15-Dec: the WHATSAPP reminder is sent twice"),
+      // A match in a status line only: history, not a comment, so no match.
+      c("Dates revert to last 7 days", "status", "Status: New → Shaping (whatsapp)"),
+      c("Dates revert to last 7 days", "comment", "23-Dec: dates chosen change", 1),
+      // Another organisation's comment never matches a wayne search.
+      c("Stark WhatsApp secret", "comment", "whatsapp too"),
+    ]);
+  });
+
+  it("matches the title or any comment, ignoring case, and leaves status lines out", async () => {
+    const page = await search("WhatsApp");
+    expect(page.rows.map((r) => r.title)).toEqual(["WhatsApp msg - no reply msg is not being sent", "Zoho Calendar Integration"]);
+    expect(page.total).toBe(2);
+    expect((await search("whatsapp")).total).toBe(2);
+    // A title match only, and a part of a word.
+    expect((await search("FOLLOW UP")).rows.map((r) => r.title)).toEqual(["WA follow up not working"]);
+    expect((await search("calend")).rows.map((r) => r.title)).toEqual(["Zoho Calendar Integration"]);
+    // A comment match only.
+    expect((await search("chosen")).rows.map((r) => r.title)).toEqual(["Dates revert to last 7 days"]);
+  });
+
+  it("searches % and _ literally", async () => {
+    expect((await search("100%")).rows.map((r) => r.title)).toEqual(["Discount is 100% off"]);
+    expect((await search("%")).rows.map((r) => r.title)).toEqual(["Discount is 100% off"]);
+    expect((await search("lead_status")).rows.map((r) => r.title)).toEqual(["Rename lead_status column"]);
+    // `_` would match any one character if it were not escaped.
+    expect((await search("lead status")).total).toBe(0);
+    expect((await search("\\")).total).toBe(0);
+  });
+
+  it("runs with the other filters, and the total and area counts follow the term", async () => {
+    const page = await search("whatsapp", "&area=Main");
+    expect(page.total).toBe(2);
+    expect(page.areas).toEqual([
+      { area: "Leads", count: 0 },
+      { area: "Main", count: 2 },
+    ]);
+    // Closed stays hidden unless the status filter names it.
+    expect((await search("whatsapp", `&${ALL}`)).rows.map((r) => r.title)).toContain("Closed whatsapp item");
+    expect((await search("whatsapp", "&area=Leads")).rows).toEqual([]);
+    expect((await search("whatsapp", "&kind=idea")).total).toBe(0);
+  });
+
+  it("treats a blank term as no term", async () => {
+    const none = (await app.inject({ method: "GET", url: "/api/planner", headers: headers(sess) })).json() as Page;
+    expect(none.total).toBe(6);
+    for (const q of ["", "   "]) {
+      const page = await search(q);
+      expect(page.total, JSON.stringify(q)).toBe(6);
+      expect(page.areas).toEqual(none.areas);
+    }
+    // Surrounding spaces are trimmed off a real term.
+    expect((await search("  calendar  ")).total).toBe(1);
+  });
+
+  it("refuses a term over 200 characters with a message", async () => {
+    const res = await app.inject({ method: "GET", url: `/api/planner?q=${"x".repeat(201)}`, headers: headers(sess) });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ error: "the search is longer than 200 characters" });
+    expect((await search("x".repeat(200))).total).toBe(0);
+  });
+
+  it("never matches across organisations", async () => {
+    expect((await search("whatsapp")).rows.map((r) => r.title)).not.toContain("Stark WhatsApp secret");
+    const stark = await search("whatsapp", "", "s-tony");
+    expect(stark.rows.map((r) => r.title)).toEqual(["Stark WhatsApp secret"]);
+    // Wayne's comment text, searched for by stark, finds nothing.
+    expect((await search("reminder", "", "s-tony")).total).toBe(0);
+  });
+});
+
 describe("reading one item", () => {
   it("returns the item, an empty log and the caller's role", async () => {
     const res = await app.inject({ method: "GET", url: `/api/planner/${id["Atlas idea"]}`, headers: headers("s-vic") });
