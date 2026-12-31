@@ -19,7 +19,7 @@ import {
   type PlannerStatus,
 } from "@console/db";
 import type { Db } from "@console/db";
-import { and, asc, count, desc, eq, gte, inArray, lte, ne, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, exists, gte, ilike, inArray, lte, ne, or, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { FastifyInstance } from "fastify";
 import { canWrite, isAdmin, orgRole, requireAuth, type AppDeps, type OrgRole, type RequestCtx } from "../context.js";
@@ -293,6 +293,8 @@ export interface PlannerListFilters {
   reporters: string[];
   from: string | undefined;
   to: string | undefined;
+  /** Text search, trimmed; undefined when blank (design Task 2). */
+  q: string | undefined;
 }
 
 /**
@@ -324,6 +326,10 @@ export function readListQuery(query: Record<string, unknown>): { ok: true; filte
   const to = single(query.to);
   if (to !== undefined && !isIsoDate(to)) return { ok: false, error: "to must be a date written YYYY-MM-DD" };
   if (from !== undefined && to !== undefined && from > to) return { ok: false, error: "from must be on or before to" };
+  // A blank term is no term; the limit is counted on the trimmed term.
+  const qRaw = single(query.q)?.trim();
+  const q = qRaw === undefined || qRaw === "" ? undefined : qRaw;
+  if (q !== undefined && q.length > MAX_FILTER_VALUE) return { ok: false, error: `the search is longer than ${MAX_FILTER_VALUE} characters` };
   return {
     ok: true,
     filters: {
@@ -335,12 +341,18 @@ export function readListQuery(query: Record<string, unknown>): { ok: true; filte
       reporters: [...new Set(reporters)],
       from,
       to,
+      q,
     },
   };
 }
 
+/** A LIKE pattern that finds `term` literally: `\`, `%` and `_` are escaped (Postgres's default escape is `\`). */
+export function containsPattern(term: string): string {
+  return `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+}
+
 /** Every condition but the area one (D3: a tab's count follows every other filter). */
-function filterConditions(orgIds: string[], f: PlannerListFilters): SQL[] {
+function filterConditions(db: Db, orgIds: string[], f: PlannerListFilters): SQL[] {
   const conds: SQL[] = [inArray(plannerItems.orgId, orgIds)];
   if (f.statuses.length === 0) conds.push(ne(plannerItems.status, "closed"));
   else conds.push(inArray(plannerItems.status, f.statuses));
@@ -350,6 +362,24 @@ function filterConditions(orgIds: string[], f: PlannerListFilters): SQL[] {
   // `reported_on` is a date column in string mode, so ISO strings compare as dates.
   if (f.from !== undefined) conds.push(gte(plannerItems.reportedOn, f.from));
   if (f.to !== undefined) conds.push(lte(plannerItems.reportedOn, f.to));
+  if (f.q !== undefined) {
+    // Text search (spec "Text search"): the title or any comment contains the
+    // term, ignoring case. Status lines are history, not comments (D6), so
+    // they are not searched. The comment must sit in the item's own org.
+    const pattern = containsPattern(f.q);
+    const inComments = db
+      .select({ one: plannerComments.id })
+      .from(plannerComments)
+      .where(
+        and(
+          eq(plannerComments.itemId, plannerItems.id),
+          eq(plannerComments.orgId, plannerItems.orgId),
+          eq(plannerComments.entry, "comment"),
+          ilike(plannerComments.body, pattern),
+        ),
+      );
+    conds.push(or(ilike(plannerItems.title, pattern), exists(inComments))!);
+  }
   return conds;
 }
 
@@ -467,7 +497,7 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
     }
 
     const db = deps.dbh.db;
-    const others = filterConditions(orgIds, f);
+    const others = filterConditions(db, orgIds, f);
     const conds = f.area === undefined ? others : [...others, eq(plannerItems.area, f.area)];
     const where = and(...conds);
 

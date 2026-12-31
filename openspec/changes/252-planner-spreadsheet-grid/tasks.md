@@ -86,7 +86,7 @@ the planner* (a viewer can still list).
 ## Task 2 — Planner list: text search over titles and comments
 
 **Repo:** software-factory-view. **Depends on:** Task 1.
-**Sub-issue:** #255.
+**Sub-issue:** #255. **Done:** implemented on `factory/255-planner-text-search`.
 
 Add a search term to the planner list:
 
