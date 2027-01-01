@@ -1701,3 +1701,38 @@ describe("Planner grid — time waiting", () => {
     });
   });
 });
+
+/** The key to the waiting line (epic #279, Task 5; design D12, D13). */
+describe("Planner grid — waiting line key", () => {
+  function keyOf(): HTMLElement {
+    const key = document.querySelector<HTMLElement>(".planner-bar .planner-key");
+    if (!key) throw new Error("no key");
+    return key;
+  }
+
+  it("shows Not started for and the three labels in band order on the area tabs line, each with its band colour", async () => {
+    renderAt("/planner");
+    await screen.findByRole("table");
+    const key = keyOf();
+    // It sits after the tabs, at the right end of the same line.
+    expect(key.previousElementSibling).toHaveClass("planner-tabs");
+    expect(key.querySelector(".planner-key-title")).toHaveTextContent("Not started for");
+    const items = [...key.querySelectorAll(".planner-key-item")];
+    expect(items.map((i) => i.textContent)).toEqual(["1 to 4 weeks", "1 to 3 months", "Over 3 months"]);
+    items.forEach((item, i) => {
+      expect(item).toHaveClass(`planner-wait-${i + 1}`);
+      // The swatch is the colour; the words carry the meaning, so screen readers skip it.
+      expect(item.querySelector(".planner-key-swatch")).toHaveAttribute("aria-hidden", "true");
+    });
+    expect(key).toHaveTextContent("Not started for1 to 4 weeks1 to 3 monthsOver 3 months");
+  });
+
+  it("shows the key when there are no area tabs", async () => {
+    serveList({ areas: [] });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(screen.queryByRole("tablist", { name: "Areas" })).not.toBeInTheDocument();
+    expect(keyOf()).toHaveTextContent("Not started for");
+    expect(keyOf().querySelectorAll(".planner-key-item")).toHaveLength(3);
+  });
+});

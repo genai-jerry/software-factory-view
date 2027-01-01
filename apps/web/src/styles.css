@@ -1955,12 +1955,13 @@ a.chip-link:hover { text-decoration: underline; }
   .planner-head .planner-search { order: 1; flex: 1 1 11rem; max-width: none; }
   .planner-head .planner-more { margin-left: 0; }
   .planner-bar .planner-tabs { flex-basis: 100%; }
+  .planner-key { margin-left: 0; flex-basis: 100%; }
   .planner-grid .planner-entry { display: none; }
   .planner-grid { table-layout: fixed; }
   .planner-grid th, .planner-grid td { white-space: normal; padding: 0.4rem 0.4rem; overflow-wrap: anywhere; }
   .planner-grid th:nth-child(1), .planner-grid .planner-no { width: 2.75rem; }
   .planner-grid th:nth-child(3), .planner-grid .planner-priority-cell { width: 5rem; }
-  .planner-grid th:nth-child(4), .planner-grid .planner-status-cell { width: 6.25rem; }
+  .planner-grid th:nth-child(4), .planner-grid .planner-status-cell { width: 7.25rem; }
   .planner-grid .planner-issue { max-width: none; }
   .planner-grid .planner-issue a { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .planner-grid .planner-row-tap { cursor: pointer; }
@@ -2002,6 +2003,24 @@ a.chip-link:hover { text-decoration: underline; }
 .planner-grid .planner-date { width: 8rem; line-height: 1.15; }
 .planner-date-on, .planner-wait-text { display: block; }
 .planner-wait-text { font-size: 0.72rem; min-height: 1.15em; color: var(--wait-fg); }
+/* The key to the waiting line (epic #279, Task 5, D12): right end of the area tabs line; wraps under the tabs below 1024px. */
+.planner-key { margin: 0 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem 0.6rem; font-size: 0.8rem; color: var(--text-dim); }
+.planner-key-item { white-space: nowrap; }
+.planner-key-swatch { display: inline-block; width: 3px; height: 0.9rem; margin-right: 0.3rem; background: var(--wait-line); vertical-align: middle; }
+/* The laptop check (epic #279, Task 5): the max-width on the Reported issue cell never bound,
+   because a table cell grows to its content. So the title and the reporter's name are cut with
+   "…" on an element inside the cell, which keeps the Status column in view at 1280px with the
+   left menu hidden. Below 1024px the four-column grid clamps the title on its own. */
+@media (min-width: 1024px) {
+  .planner-grid .planner-issue > a, .planner-grid .planner-issue .planner-cell-button { display: block; max-width: 18rem; overflow: hidden; text-overflow: ellipsis; }
+  .planner-grid .planner-by { display: block; max-width: 10rem; overflow: hidden; text-overflow: ellipsis; }
+}
+/* The phone check (epic #279, Task 5): with the dot before it, "Investigating" and the filled
+   "Needs confirmation" broke mid-word in a 6.25rem Status column. It is 7.25rem now, and the
+   label's fill hugs the words a little closer, so each word stays whole. */
+@media (max-width: 1023px) {
+  .planner-status-is-confirm:not(.planner-status-picker) { padding: 0 0.25rem; }
+}
 .planner-grid .planner-cell-select.planner-status-confirm { background: var(--status-confirm-bg); color: var(--status-confirm-fg); border-radius: 999px; padding-left: 0.45rem; padding-right: 0.45rem; }
 .planner-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.35rem 0.75rem; margin: 0 0 1rem; }
 .planner-fields dt { color: var(--text-dim); }
