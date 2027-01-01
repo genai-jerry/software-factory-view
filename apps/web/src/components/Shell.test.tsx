@@ -112,6 +112,27 @@ describe("side nav", () => {
   });
 });
 
+describe("hiding the left menu", () => {
+  it("collapses on a press, stays so after a reload, and comes back", async () => {
+    localStorage.clear();
+    const user = userEvent.setup();
+    const first = renderShell();
+    const shell = () => document.querySelector(".shell")!;
+    expect(shell()).not.toHaveClass("nav-collapsed");
+    await user.click(screen.getByRole("button", { name: "Hide menu" }));
+    expect(shell()).toHaveClass("nav-collapsed");
+    first.unmount();
+
+    renderShell("/planner");
+    expect(shell()).toHaveClass("nav-collapsed");
+    const show = screen.getByRole("button", { name: "Show menu" });
+    expect(show).toHaveAttribute("aria-expanded", "false");
+    await user.click(show);
+    expect(shell()).not.toHaveClass("nav-collapsed");
+    localStorage.clear();
+  });
+});
+
 describe("isMorePage", () => {
   it("matches More pages and their sub-paths, not the nav-row pages", () => {
     expect(isMorePage("/activity")).toBe(true);
