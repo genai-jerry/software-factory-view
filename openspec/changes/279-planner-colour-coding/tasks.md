@@ -70,7 +70,7 @@ each the arithmetic half; the rendered half is Task 4.
 ## Task 2 — Theme tokens for the status dots and waiting colours
 
 **Repo:** software-factory-view. **Depends on:** nothing.
-**Sub-issue:** #282.
+**Sub-issue:** #282. **Done:** implemented on `factory/282-theme-tokens`.
 
 Add the spec's colours as theme tokens at the top of `apps/web/src/styles.css`,
 where the other tokens live: in the dark block, and in both light blocks (the
