@@ -116,3 +116,94 @@ describe("styles.css sticky bars sit above the bottom nav", () => {
     expect(z).toBeLessThan(navZ);
   });
 });
+
+/*
+ * Epic #279, design D4 and D6: the Planner's status and time-waiting colours
+ * are theme tokens, written in all three token blocks with the spec's values,
+ * and every text colour among them keeps 4.5:1 contrast against the grid's
+ * backgrounds. A later edit that breaks either fails here.
+ */
+describe("styles.css Planner colour tokens", () => {
+  const DARK: Record<string, string> = {
+    "status-new": "#8a98a5",
+    "status-shaping": "#a98bd6",
+    "status-progress": "#5b9bdc",
+    "status-confirm": "#e8c66a",
+    "status-confirm-fg": "#e8c66a",
+    "status-confirm-bg": "#3a2f16",
+    "status-closed": "#5fbf88",
+    "wait-1-line": "#6b5443",
+    "wait-2-line": "#b8713f",
+    "wait-3-line": "#e8743b",
+    "wait-1-fg": "#b8a08c",
+    "wait-2-fg": "#dba273",
+    "wait-3-fg": "#f59a6c",
+  };
+  const LIGHT: Record<string, string> = {
+    "status-new": "#6b7783",
+    "status-shaping": "#6f4fa3",
+    "status-progress": "#2c6cab",
+    "status-confirm": "#6d5108",
+    "status-confirm-fg": "#6d5108",
+    "status-confirm-bg": "#fbedc4",
+    "status-closed": "#1e7a44",
+    "wait-1-line": "#dcc3ae",
+    "wait-2-line": "#cc8a58",
+    "wait-3-line": "#b2481a",
+    "wait-1-fg": "#77604d",
+    "wait-2-fg": "#8f4d1a",
+    "wait-3-fg": "#9c3a0e",
+  };
+
+  /** The declarations of the first block opened by `opener` (nested braces allowed). */
+  function block(opener: string): string {
+    const start = css.indexOf(opener);
+    expect(start, `no block ${opener}`).toBeGreaterThanOrEqual(0);
+    const open = css.indexOf("{", start);
+    let depth = 0;
+    let end = open;
+    for (; end < css.length; end++) {
+      if (css[end] === "{") depth++;
+      else if (css[end] === "}" && --depth === 0) break;
+    }
+    return css.slice(open + 1, end);
+  }
+  function tokens(body: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const m of body.matchAll(/--([\w-]+):\s*([^;]+);/g)) out[m[1]!] = m[2]!.trim().toLowerCase();
+    return out;
+  }
+  const blocks: [string, Record<string, string>, Record<string, string>][] = [
+    ["dark (:root)", tokens(block(":root {")), DARK],
+    ['light by choice ([data-theme="light"])', tokens(block(':root[data-theme="light"] {')), LIGHT],
+    ["light by the system setting", tokens(block("@media (prefers-color-scheme: light)")), LIGHT],
+  ];
+
+  /** WCAG 2 contrast ratio between two #rrggbb colours. */
+  function contrast(a: string, b: string): number {
+    const lum = (hex: string) => {
+      const [r, g, bl] = [1, 3, 5].map((i) => {
+        const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * bl!;
+    };
+    const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+    return (hi! + 0.05) / (lo! + 0.05);
+  }
+
+  it.each(blocks)("writes every token with the spec's value in the %s block", (_name, got, want) => {
+    for (const [name, value] of Object.entries(want)) expect(got[name], `--${name}`).toBe(value);
+  });
+
+  it.each(blocks)("keeps every text colour at 4.5:1 or more in the %s block", (_name, t) => {
+    const pairs: [string, string][] = [["status-confirm-fg", "status-confirm-bg"]];
+    for (const fg of ["wait-1-fg", "wait-2-fg", "wait-3-fg", "text-dim"]) {
+      for (const bg of ["bg", "bg-raised", "bg-panel"]) pairs.push([fg, bg]);
+    }
+    const low = pairs
+      .map(([fg, bg]) => ({ pair: `--${fg} on --${bg}`, ratio: contrast(t[fg]!, t[bg]!) }))
+      .filter((p) => p.ratio < 4.5);
+    expect(low).toEqual([]);
+  });
+});
