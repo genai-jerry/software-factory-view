@@ -20,11 +20,11 @@
   },
   "dependencies": {
     "drizzle-orm": "^0.45.4",
-    "postgres": "^3.4.5"
+    "postgres": "^3.4.12"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.1",
-    "@types/node": "^22.20.7",
+    "@electric-sql/pglite": "^0.6.4",
+    "@types/node": "^22.20.8",
     "drizzle-kit": "^0.31.11",
     "typescript": "^5.6.3",
     "vitest": "^2.1.9"
