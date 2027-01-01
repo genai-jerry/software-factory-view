@@ -5,21 +5,24 @@ import { api, ApiError } from "../api.js";
 import { Banner } from "../components/Banner.js";
 import { Sheet } from "../components/Sheet.js";
 import { isOrgAdminRole } from "../lib/labels.js";
+import { useIsBelowDesktop } from "../lib/screens.js";
 import {
   PLANNER_KINDS,
   PLANNER_KIND_LABEL,
   PLANNER_PRIORITIES,
   PLANNER_PRIORITY_LABEL,
+  PROJECT_REQUIRED_MESSAGE,
   TITLE_REQUIRED_MESSAGE,
   canWritePlanner,
   conversationPath,
+  entryProject,
   formatReportedOn,
   itemStatusLabel,
   itemStatuses,
   type PlannerTab,
 } from "../lib/planner.js";
-import { plannerListPath, readFilters, withFilter, writeFilters, type PlannerFilters } from "../lib/planner-filters.js";
-import type { PlannerComment, PlannerItem, PlannerItemView, PlannerKind, PlannerListPage, PlannerPriority, PlannerStatus } from "../types.js";
+import { NO_PROJECT, plannerListPath, readFilters, withFilter, writeFilters, type PlannerFilters } from "../lib/planner-filters.js";
+import type { PlannerComment, PlannerItem, PlannerItemView, PlannerKind, PlannerListPage, PlannerPriority, PlannerProject, PlannerStatus } from "../types.js";
 import { PlannerGrid } from "./PlannerGrid.js";
 import { StartConversation } from "./PlannerStart.js";
 
@@ -41,6 +44,11 @@ import { StartConversation } from "./PlannerStart.js";
  * hidden control is never the only guard. Every write invalidates ["planner"]
  * and the open item, so a new comment shows in the Comments cell and a moved
  * item leaves its tab.
+ *
+ * Projects: every item is in one or more, and a person sees the items of the
+ * projects they were added to in Settings. Owners and admins see all of them,
+ * and the items in no project, which they place from "No project". The server
+ * decides; the page only offers what it was sent.
  *
  * Import (epic #210, task 10): admins and owners get "Import from sheet",
  * which sends one tab's CSV to the import route and shows its report.
@@ -90,48 +98,90 @@ export function PlannerPage() {
   }, [pastEnd, lastPage]);
 
   const areas = (data?.areas ?? []).map((a) => a.area).filter((a) => a !== "");
-  // The organisation an import without a project goes to: the first one this
-  // person administers. With a project, the API uses the project's organisation.
-  const adminOrg = data?.orgs.find((o) => isOrgAdminRole(o.role))?.id ?? null;
+  const projects = data?.projects ?? [];
+  const adminOrgs = (data?.orgs ?? []).filter((o) => isOrgAdminRole(o.role)).map((o) => o.id);
+  const adminProjects = projects.filter((p) => adminOrgs.includes(p.orgId));
+  const writable = projects.filter((p) => p.canWrite);
   const [importing, setImporting] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const narrow = useIsBelowDesktop();
+  // A shared address may name a project this person is not in, or one since deleted.
+  const noAccess = list.isError && (list.error as ApiError).status === 404;
 
   return (
     <div className="planner-page">
       <h1>Planner</h1>
-      <p className="muted">The team's ideas, bugs and queries, by area.</p>
-      {adminOrg && (
-        <button type="button" onClick={() => setImporting(true)}>
-          Import from sheet
-        </button>
+      <p className="muted">The team's ideas, bugs and queries, by project and area.</p>
+      <div className="planner-page-actions">
+        {narrow && writable.length > 0 && (
+          <button type="button" className="primary" onClick={() => setAdding(true)}>
+            Add issue
+          </button>
+        )}
+        {adminProjects.length > 0 && (
+          <button type="button" onClick={() => setImporting(true)}>
+            Import from sheet
+          </button>
+        )}
+      </div>
+      {data && (projects.length > 1 || adminOrgs.length > 0) && (
+        <label className="planner-project-pick">
+          Project
+          <select value={filters.project ?? ""} onChange={(e) => changeFilters({ project: e.target.value || null, area: null })}>
+            <option value="">{adminOrgs.length > 0 ? "All projects" : "All my projects"}</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+            {adminOrgs.length > 0 && <option value={NO_PROJECT}>No project ({data.noProject ?? 0})</option>}
+          </select>
+        </label>
       )}
 
-      {list.isError && (
-        <Banner tone="error" technical={(list.error as ApiError).message}>
-          The planner could not be loaded. Try again in a moment.
-        </Banner>
+      {noAccess ? (
+        <div className="planner-no-access" role="alert">
+          <p>You are not in this project, or it no longer exists.</p>
+          <button type="button" onClick={() => show({ ...filters, project: null, page: 1 })}>
+            Show my projects
+          </button>
+        </div>
+      ) : (
+        list.isError && (
+          <Banner tone="error" technical={(list.error as ApiError).message}>
+            The planner could not be loaded. Try again in a moment.
+          </Banner>
+        )
       )}
       {list.isLoading && <p className="muted">Loading…</p>}
-      {data && (
+      {data && !noAccess && adminOrgs.length > 0 && filters.project === NO_PROJECT && !list.isPlaceholderData && (
+        <AssignBar total={data.total} filters={filters} projects={adminProjects} />
+      )}
+      {data && !noAccess && projects.length === 0 && (
+        <p>
+          {adminOrgs.length > 0
+            ? "There are no projects yet. Add one in Settings, then add issues to it."
+            : "You are not in any project yet. Ask an owner or admin to add you in Settings, under the project's people."}
+        </p>
+      )}
+      {data && !noAccess && (projects.length > 0 || adminOrgs.length > 0) && (
         <PlannerGrid data={data} filters={filters} search={search} listKey={path} onArea={chooseArea} onPage={choosePage} onFilters={changeFilters} />
       )}
 
-      {id && <PlannerItemSheet id={id} areas={areas} onClose={() => navigate(`/planner${search}`)} />}
-      {importing && adminOrg && <ImportSheet orgId={adminOrg} onClose={() => setImporting(false)} />}
+      {id && <PlannerItemSheet id={id} areas={areas} projects={writable} onClose={() => navigate(`/planner${search}`)} />}
+      {importing && <ImportSheet projects={adminProjects} onClose={() => setImporting(false)} />}
+      {adding && (
+        <AddSheet
+          projects={writable}
+          initialProject={entryProject(writable, filters.project)}
+          area={area ?? ""}
+          areas={areas}
+          onAdded={() => setAdding(false)}
+          onClose={() => setAdding(false)}
+        />
+      )}
     </div>
   );
-}
-
-interface Target {
-  projectId: string | null;
-  projectName: string | null;
-}
-
-/** The organisation's projects, from the same list Add work and Shape use (design "Task 5"). */
-function useProjects(): Array<{ id: string; name: string }> {
-  const targets = useQuery({ queryKey: ["work-targets"], queryFn: () => api.get<{ targets: Target[] }>("/api/work/targets") });
-  const seen = new Map<string, string>();
-  for (const t of targets.data?.targets ?? []) if (t.projectId && t.projectName) seen.set(t.projectId, t.projectName);
-  return [...seen].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /** The fields an edit sends. */
@@ -139,17 +189,19 @@ interface ItemFields {
   title: string;
   kind: PlannerKind;
   priority: PlannerPriority;
-  projectId: string;
+  projectIds: string[];
   area: string;
 }
 
 /**
- * Title, kind, priority, project and area — the side panel's edit form. The
- * grid has no project or area column, so this is where both change. An empty title shows the message without calling the API
- * (spec "Title is required"); an API refusal shows the API's own message.
+ * Title, kind, priority, projects and area — the side panel's edit form, and a
+ * phone's Add issue. The grid has no project or area column, so this is where
+ * both change. An empty title or no project shows the message without calling
+ * the API (spec "Title is required"); an API refusal shows the API's own message.
  */
 function ItemForm({
   initial,
+  projects,
   areas,
   submitLabel,
   busy,
@@ -157,6 +209,8 @@ function ItemForm({
   onSubmit,
 }: {
   initial: ItemFields;
+  /** The projects this person may put the item in. */
+  projects: PlannerProject[];
   areas: string[];
   submitLabel: string;
   busy: boolean;
@@ -165,17 +219,17 @@ function ItemForm({
 }) {
   const [f, setF] = useState<ItemFields>(initial);
   const [titleMissing, setTitleMissing] = useState(false);
-  const projects = useProjects();
+  const [projectMissing, setProjectMissing] = useState(false);
   const areaList = useId();
   const set = <K extends keyof ItemFields>(k: K, v: ItemFields[K]) => setF((prev) => ({ ...prev, [k]: v }));
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (f.title.trim() === "") {
-      setTitleMissing(true);
-      return;
-    }
-    setTitleMissing(false);
+    const noTitle = f.title.trim() === "";
+    const noProject = f.projectIds.length === 0;
+    setTitleMissing(noTitle);
+    setProjectMissing(noProject);
+    if (noTitle || noProject) return;
     onSubmit({ ...f, title: f.title.trim(), area: f.area.trim() });
   }
 
@@ -210,17 +264,12 @@ function ItemForm({
           ))}
         </select>
       </label>
-      <label>
-        Project
-        <select value={f.projectId} onChange={(e) => set("projectId", e.target.value)}>
-          <option value="">No project</option>
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-      </label>
+      <ProjectChecks projects={projects} picked={f.projectIds} onPick={(ids) => set("projectIds", ids)} />
+      {projectMissing && (
+        <p className="planner-error" role="alert">
+          {PROJECT_REQUIRED_MESSAGE}
+        </p>
+      )}
       <label>
         Area
         <input value={f.area} list={areaList} placeholder="Optional, e.g. Main" onChange={(e) => set("area", e.target.value)} />
@@ -242,6 +291,105 @@ function ItemForm({
   );
 }
 
+/** One or more projects, as boxes to tick. */
+function ProjectChecks({ projects, picked, onPick }: { projects: PlannerProject[]; picked: string[]; onPick: (ids: string[]) => void }) {
+  return (
+    <fieldset className="planner-projects">
+      <legend>Projects</legend>
+      {projects.map((p) => (
+        <label key={p.id}>
+          <input
+            type="checkbox"
+            checked={picked.includes(p.id)}
+            onChange={(e) => onPick(e.target.checked ? [...picked, p.id] : picked.filter((id) => id !== p.id))}
+          />
+          {p.name}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+/** A phone's way to add an issue: the grid's entry rows are desktop only. */
+function AddSheet({
+  projects,
+  initialProject,
+  area,
+  areas,
+  onAdded,
+  onClose,
+}: {
+  projects: PlannerProject[];
+  initialProject: string | null;
+  area: string;
+  areas: string[];
+  onAdded: () => void;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const add = useMutation({
+    mutationFn: (f: ItemFields) => api.post<{ item: PlannerItem }>("/api/planner", f),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["planner"] });
+      onAdded();
+    },
+  });
+  return (
+    <Sheet title="Add issue" onClose={onClose}>
+      <ItemForm
+        initial={{ title: "", kind: "idea", priority: "medium", projectIds: initialProject ? [initialProject] : [], area }}
+        projects={projects}
+        areas={areas}
+        submitLabel="Add issue"
+        busy={add.isPending}
+        error={errorText(add.error)}
+        onSubmit={(f) => add.mutate(f)}
+      />
+    </Sheet>
+  );
+}
+
+/** Under "No project": an admin puts every item listed there into a project at once. */
+function AssignBar({ total, filters, projects }: { total: number; filters: PlannerFilters; projects: PlannerProject[] }) {
+  const qc = useQueryClient();
+  const [projectId, setProjectId] = useState("");
+  const chosen = projectId || (projects.length === 1 ? projects[0]!.id : "");
+  const assign = useMutation({
+    mutationFn: () => api.post<{ assigned: number }>(`/api/planner/assign?${writeFilters({ ...filters, page: 1 }).toString()}`, { projectIds: [chosen] }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["planner"] }),
+  });
+  if (total === 0 && !assign.data) return null;
+  return (
+    <div className="planner-assign">
+      {total > 0 && (
+        <>
+          <label>
+            Put {total === 1 ? "this issue" : `all ${total} issues listed here`} in
+            <select value={chosen} onChange={(e) => setProjectId(e.target.value)}>
+              <option value="">Pick a project</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className="primary" disabled={!chosen || assign.isPending} onClick={() => assign.mutate()}>
+            {assign.isPending ? "Moving…" : "Put in project"}
+          </button>
+          <p className="muted">Until then only owners and admins see them.</p>
+        </>
+      )}
+      {assign.data && <p role="status">{assign.data.assigned === 1 ? "1 issue was" : `${assign.data.assigned} issues were`} put in the project.</p>}
+      {assign.error && (
+        <p className="planner-error" role="alert">
+          {sentence(errorText(assign.error) ?? "")}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** The API answers in lowercase (`the title is required`); the page shows a sentence. */
 function sentence(msg: string): string {
   const s = msg.charAt(0).toUpperCase() + msg.slice(1);
@@ -254,7 +402,7 @@ function errorText(e: unknown): string | null {
 }
 
 /** One item over the list: its fields, the controls the person's role allows, and its log. */
-function PlannerItemSheet({ id, areas, onClose }: { id: string; areas: string[]; onClose: () => void }) {
+function PlannerItemSheet({ id, areas, projects, onClose }: { id: string; areas: string[]; projects: PlannerProject[]; onClose: () => void }) {
   const qc = useQueryClient();
   const path = `/api/planner/${encodeURIComponent(id)}`;
   const view = useQuery({ queryKey: ["planner-item", id], queryFn: () => api.get<PlannerItemView>(path), retry: false });
@@ -276,7 +424,7 @@ function PlannerItemSheet({ id, areas, onClose }: { id: string; areas: string[];
         kind: f.kind,
         priority: f.priority,
         area: f.area,
-        projectId: f.projectId === "" ? null : f.projectId,
+        projectIds: f.projectIds,
       }),
     onSuccess: () => {
       setEditing(false);
@@ -308,7 +456,8 @@ function PlannerItemSheet({ id, areas, onClose }: { id: string; areas: string[];
         <>
           {editing ? (
             <ItemForm
-              initial={{ title: item.title, kind: item.kind, priority: item.priority, projectId: item.projectId ?? "", area: item.area }}
+              initial={{ title: item.title, kind: item.kind, priority: item.priority, projectIds: item.projects.map((p) => p.id), area: item.area }}
+              projects={projects.filter((p) => p.orgId === item.orgId)}
               areas={areas}
               submitLabel="Save"
               busy={edit.isPending}
@@ -377,8 +526,8 @@ function ItemDetails({ item }: { item: PlannerItem }) {
       <dd>{PLANNER_PRIORITY_LABEL[item.priority]}</dd>
       <dt>Status</dt>
       <dd>{itemStatusLabel(item)}</dd>
-      <dt>Project</dt>
-      <dd>{item.projectName ?? "No project"}</dd>
+      <dt>{item.projects.length > 1 ? "Projects" : "Project"}</dt>
+      <dd>{item.projects.map((p) => p.name).join(", ") || "No project"}</dd>
       <dt>Area</dt>
       <dd>{item.area || "No area"}</dd>
       <dt>Reported by</dt>
@@ -516,11 +665,10 @@ export const IMPORT_MAX_BYTES = 2 * 1024 * 1024;
  * and the list refreshes. A refusal (such as the missing "Reported Issue"
  * column) shows the API's own message.
  */
-function ImportSheet({ orgId, onClose }: { orgId: string; onClose: () => void }) {
+function ImportSheet({ projects, onClose }: { projects: PlannerProject[]; onClose: () => void }) {
   const qc = useQueryClient();
-  const projects = useProjects();
   const [file, setFile] = useState<File | null>(null);
-  const [projectId, setProjectId] = useState("");
+  const [projectIds, setProjectIds] = useState<string[]>(projects.length === 1 ? [projects[0]!.id] : []);
   const [area, setArea] = useState("");
   const [kind, setKind] = useState<PlannerKind>("idea");
   const [problem, setProblem] = useState<string | null>(null);
@@ -532,8 +680,7 @@ function ImportSheet({ orgId, onClose }: { orgId: string; onClose: () => void })
         csv,
         area: area.trim(),
         kind,
-        // With a project the API takes its organisation; without one, the one this person administers.
-        ...(projectId ? { projectId } : { orgId }),
+        projectIds,
       });
     },
     onSuccess: () => {
@@ -545,6 +692,7 @@ function ImportSheet({ orgId, onClose }: { orgId: string; onClose: () => void })
     e.preventDefault();
     if (!file) return setProblem("Choose the CSV file first.");
     if (file.size > IMPORT_MAX_BYTES) return setProblem("The file is larger than 2 MB. Export one tab at a time.");
+    if (projectIds.length === 0) return setProblem(PROJECT_REQUIRED_MESSAGE);
     if (area.trim() === "") return setProblem("The area is required. Use the sheet tab's name.");
     setProblem(null);
     run.mutate();
@@ -569,17 +717,7 @@ function ImportSheet({ orgId, onClose }: { orgId: string; onClose: () => void })
               }}
             />
           </label>
-          <label>
-            Project
-            <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
-              <option value="">No project</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <ProjectChecks projects={projects} picked={projectIds} onPick={setProjectIds} />
           <label>
             Area
             <input value={area} placeholder="the sheet tab's name, e.g. Main" onChange={(e) => setArea(e.target.value)} />

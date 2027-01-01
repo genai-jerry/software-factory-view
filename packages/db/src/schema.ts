@@ -7,6 +7,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -169,6 +170,21 @@ export const projects = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [uniqueIndex("projects_org_name").on(t.orgId, t.name)],
+);
+
+/**
+ * Who belongs to a project: the people who see it in the Planner. Set in
+ * Settings by an owner or admin, who see every project without a row here.
+ */
+export const projectMembers = pgTable(
+  "project_members",
+  {
+    projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.projectId, t.userId] }), index("project_members_user").on(t.userId)],
 );
 
 /* ------------------------------- projections: estate/repo ------------------------------- */
@@ -763,7 +779,6 @@ export const plannerItems = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     orgId: uuid("org_id").notNull().references(() => orgs.id, { onDelete: "cascade" }),
-    projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
     /** Free text; `''` means no area. */
     area: text("area").notNull().default(""),
     title: text("title").notNull(),
@@ -789,6 +804,16 @@ export const plannerItems = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("planner_items_org").on(t.orgId, t.status), index("planner_items_issue").on(t.issueRepoId, t.issueNumber)],
+);
+
+/** The projects an item is in: one or more; none only until an admin places it. */
+export const plannerItemProjects = pgTable(
+  "planner_item_projects",
+  {
+    itemId: uuid("item_id").notNull().references(() => plannerItems.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.itemId, t.projectId] }), index("planner_item_projects_project").on(t.projectId)],
 );
 
 /**

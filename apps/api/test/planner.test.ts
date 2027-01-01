@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { CredentialStore, encryptSecret, loadConfig } from "@console/core";
-import { auditLog, memberships, orgs, plannerComments, plannerItems, projects, sessions, shapeConversations, users } from "@console/db";
+import { auditLog, memberships, orgs, plannerComments, plannerItemProjects, plannerItems, projectMembers, projects, sessions, shapeConversations, users } from "@console/db";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -29,7 +29,7 @@ const headers = (sess: string) => ({ cookie: `console_session=${sess}`, "x-conso
 const id: Record<string, string> = {};
 const uid: Record<string, string> = {};
 
-type Item = { id: string; title: string; status: string; kind: string; priority: string; area: string; projectId: string | null; projectName: string | null; reportedBy: string; reportedOn: string; orgId: string };
+type Item = { id: string; title: string; status: string; kind: string; priority: string; area: string; projects: Array<{ id: string; name: string }>; reportedBy: string; reportedOn: string; orgId: string };
 type Row = Item & {
   sheetNumber: string | null;
   commentCount: number;
@@ -110,17 +110,26 @@ beforeAll(async () => {
   const seeded = await d
     .insert(plannerItems)
     .values([
-      { orgId: acme.id, projectId: beacon.id, area: "Main", title: "Calls marked NotConnected", kind: "bug", priority: "high", status: "in_progress", reportedBy: "Internal", reportedOn: "2026-11-16" },
-      { orgId: acme.id, projectId: beacon.id, area: "Main", title: "Urgent dialer fix", kind: "bug", priority: "urgent", status: "new", reportedBy: "Internal", reportedOn: "2026-11-10" },
-      { orgId: acme.id, projectId: beacon.id, area: "Main", title: "Not interested prospect called", kind: "bug", priority: "high", status: "closed", reportedBy: "Uability", reportedOn: "2026-11-16" },
-      { orgId: acme.id, projectId: beacon.id, area: "Queries", title: "Call back time", kind: "query", priority: "low", status: "new", reportedBy: "Internal", reportedOn: "2026-11-18" },
-      { orgId: acme.id, projectId: beacon.id, area: "", title: "No-area idea", kind: "idea", priority: "medium", status: "shaping", reportedBy: "Internal", reportedOn: "2026-11-01" },
-      { orgId: acme.id, projectId: atlas.id, area: "Main", title: "Atlas idea", kind: "idea", priority: "medium", status: "new", reportedBy: "Internal", reportedOn: "2026-11-02" },
-      { orgId: acme.id, projectId: null, area: "", title: "Loose idea", kind: "idea", priority: "low", status: "needs_confirmation", reportedBy: "Internal", reportedOn: "2026-11-03" },
-      { orgId: globex.id, projectId: gproj.id, area: "Main", title: "Globex secret", kind: "bug", priority: "urgent", status: "new", reportedBy: "Gus", reportedOn: "2026-11-20" },
+      { orgId: acme.id, area: "Main", title: "Calls marked NotConnected", kind: "bug", priority: "high", status: "in_progress", reportedBy: "Internal", reportedOn: "2026-11-16" },
+      { orgId: acme.id, area: "Main", title: "Urgent dialer fix", kind: "bug", priority: "urgent", status: "new", reportedBy: "Internal", reportedOn: "2026-11-10" },
+      { orgId: acme.id, area: "Main", title: "Not interested prospect called", kind: "bug", priority: "high", status: "closed", reportedBy: "Uability", reportedOn: "2026-11-16" },
+      { orgId: acme.id, area: "Queries", title: "Call back time", kind: "query", priority: "low", status: "new", reportedBy: "Internal", reportedOn: "2026-11-18" },
+      { orgId: acme.id, area: "", title: "No-area idea", kind: "idea", priority: "medium", status: "shaping", reportedBy: "Internal", reportedOn: "2026-11-01" },
+      { orgId: acme.id, area: "Main", title: "Atlas idea", kind: "idea", priority: "medium", status: "new", reportedBy: "Internal", reportedOn: "2026-11-02" },
+      { orgId: acme.id, area: "", title: "Loose idea", kind: "idea", priority: "low", status: "needs_confirmation", reportedBy: "Internal", reportedOn: "2026-11-03" },
+      { orgId: globex.id, area: "Main", title: "Globex secret", kind: "bug", priority: "urgent", status: "new", reportedBy: "Gus", reportedOn: "2026-11-20" },
     ])
     .returning({ id: plannerItems.id, title: plannerItems.title });
   for (const s of seeded) id[s.title] = s.id;
+  const place = (projectId: string, names: string[]) => d.insert(plannerItemProjects).values(names.map((n) => ({ itemId: id[n]!, projectId })));
+  await place(beacon.id, ["Calls marked NotConnected", "Urgent dialer fix", "Not interested prospect called", "Call back time", "No-area idea"]);
+  await place(atlas.id, ["Atlas idea", "Loose idea"]);
+  await place(gproj.id, ["Globex secret"]);
+  // Anna, Ben and Vic are in both of acme's projects.
+  await d.insert(projectMembers).values([
+    ...[anna, ben, vic].flatMap((u) => [beacon, atlas].map((p) => ({ projectId: p.id, userId: u.id }))),
+    { projectId: gproj.id, userId: gus.id },
+  ]);
 }, 60_000);
 
 describe("listing the planner", () => {
@@ -145,7 +154,7 @@ describe("listing the planner", () => {
       status: "in_progress",
       reportedBy: "Internal",
       reportedOn: "2026-11-16",
-      projectName: "Beacon",
+      projects: [{ id: id.beacon, name: "Beacon" }],
       area: "Main",
       sheetNumber: null,
       conversation: null,
@@ -298,7 +307,7 @@ describe("pages and the Comments cell", () => {
     const d = deps.dbh.db;
     const ivy = (await d.insert(users).values({ ghUserId: 7, login: "ivy", name: "Ivy Initech", encryptedOauthToken: encryptSecret("t", MASTER_KEY) }).returning())[0]!;
     const initech = (await d.insert(orgs).values({ name: "initech" }).returning())[0]!;
-    await d.insert(memberships).values({ orgId: initech.id, userId: ivy.id, role: "member" });
+    await d.insert(memberships).values({ orgId: initech.id, userId: ivy.id, role: "admin" });
     await d.insert(sessions).values({ id: sess, userId: ivy.id, expiresAt: new Date(Date.now() + 3600_000) });
     // 60 open items, one a day from 2026-01-01, so item 60 is the newest.
     const base = Date.UTC(2026, 0, 1);
@@ -375,8 +384,8 @@ describe("text search over titles and comments", () => {
     const stark = (await d.insert(orgs).values({ name: "stark" }).returning())[0]!;
     const tony = (await d.insert(users).values({ ghUserId: 9, login: "tony", name: "Tony Stark", encryptedOauthToken: encryptSecret("t", MASTER_KEY) }).returning())[0]!;
     await d.insert(memberships).values([
-      { orgId: wayne.id, userId: wes.id, role: "member" },
-      { orgId: stark.id, userId: tony.id, role: "member" },
+      { orgId: wayne.id, userId: wes.id, role: "admin" },
+      { orgId: stark.id, userId: tony.id, role: "admin" },
     ]);
     const exp = new Date(Date.now() + 3600_000);
     await d.insert(sessions).values([
@@ -485,7 +494,7 @@ describe("reading one item", () => {
   it("returns the item, an empty log and the caller's role", async () => {
     const res = await app.inject({ method: "GET", url: `/api/planner/${id["Atlas idea"]}`, headers: headers("s-vic") });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ item: { title: "Atlas idea", projectName: "Atlas" }, comments: [], role: "viewer" });
+    expect(res.json()).toMatchObject({ item: { title: "Atlas idea", projects: [{ id: id.atlas, name: "Atlas" }] }, comments: [], role: "viewer" });
   });
 
   it("answers 404 for a malformed id", async () => {
@@ -499,7 +508,7 @@ describe("adding an item", () => {
       method: "POST",
       url: "/api/planner",
       headers: headers("s-anna"),
-      payload: { title: "  Callback time not followed  ", kind: "bug", priority: "high", projectId: id.beacon, area: "Main" },
+      payload: { title: "  Callback time not followed  ", kind: "bug", priority: "high", projectIds: [id.beacon], area: "Main" },
     });
     expect(res.statusCode).toBe(201);
     const item = (res.json() as { item: Item }).item;
@@ -510,7 +519,7 @@ describe("adding an item", () => {
       status: "new",
       reportedBy: "Anna Member",
       reportedOn: new Date().toISOString().slice(0, 10),
-      projectId: id.beacon,
+      projects: [{ id: id.beacon, name: "Beacon" }],
       area: "Main",
       orgId: id.acme,
     });
@@ -518,10 +527,10 @@ describe("adding an item", () => {
     expect(titles(list)).toContain("Callback time not followed");
   });
 
-  it("defaults priority to Medium, with no project and no area, and falls back to the login", async () => {
-    const res = await app.inject({ method: "POST", url: "/api/planner", headers: headers("s-ben"), payload: { title: "Plain idea", kind: "idea" } });
+  it("defaults priority to Medium, with no area, and falls back to the login", async () => {
+    const res = await app.inject({ method: "POST", url: "/api/planner", headers: headers("s-ben"), payload: { title: "Plain idea", kind: "idea", projectIds: [id.beacon] } });
     expect(res.statusCode).toBe(201);
-    expect((res.json() as { item: Item }).item).toMatchObject({ priority: "medium", projectId: null, area: "", reportedBy: "ben", orgId: id.acme });
+    expect((res.json() as { item: Item }).item).toMatchObject({ priority: "medium", area: "", reportedBy: "ben", orgId: id.acme });
   });
 
   it("refuses an empty title with the message that it is required", async () => {
@@ -542,21 +551,15 @@ describe("adding an item", () => {
   });
 
   it("refuses a project of another organisation", async () => {
-    const res = await app.inject({ method: "POST", url: "/api/planner", headers: headers("s-anna"), payload: { title: "x", kind: "bug", projectId: id.gproj } });
+    const res = await app.inject({ method: "POST", url: "/api/planner", headers: headers("s-anna"), payload: { title: "x", kind: "bug", projectIds: [id.gproj] } });
     expect(res.statusCode).toBe(404);
-    const asOrg = await app.inject({
-      method: "POST",
-      url: "/api/planner",
-      headers: headers("s-anna"),
-      payload: { title: "x", kind: "bug", orgId: id.acme, projectId: id.gproj },
-    });
-    expect(asOrg.statusCode).toBe(404);
-    const otherOrg = await app.inject({ method: "POST", url: "/api/planner", headers: headers("s-anna"), payload: { title: "x", kind: "bug", orgId: id.globex } });
-    expect(otherOrg.statusCode).toBe(404);
+    // Nor beside one of their own: the whole add is refused.
+    const mixed = await app.inject({ method: "POST", url: "/api/planner", headers: headers("s-anna"), payload: { title: "x", kind: "bug", projectIds: [id.beacon, id.gproj] } });
+    expect(mixed.statusCode).toBe(404);
   });
 
   it("refuses a viewer's add, and adds nothing", async () => {
-    const res = await app.inject({ method: "POST", url: "/api/planner", headers: headers("s-vic"), payload: { title: "Viewer idea", kind: "idea" } });
+    const res = await app.inject({ method: "POST", url: "/api/planner", headers: headers("s-vic"), payload: { title: "Viewer idea", kind: "idea", projectIds: [id.beacon] } });
     expect(res.statusCode).toBe(403);
     expect(res.json()).toEqual({ error: "viewers can read the planner but not change it" });
     const rows = await deps.dbh.db.select().from(plannerItems).where(eq(plannerItems.title, "Viewer idea"));
@@ -576,7 +579,7 @@ describe("adding an item", () => {
 
 describe("the next planner number (epic #252, design D4)", () => {
   const add = async (title: string, area: string, sess = "s-anna") => {
-    const res = await app.inject({ method: "POST", url: "/api/planner", headers: headers(sess), payload: { title, kind: "idea", area } });
+    const res = await app.inject({ method: "POST", url: "/api/planner", headers: headers(sess), payload: { title, kind: "idea", projectIds: [id.beacon], area } });
     expect(res.statusCode).toBe(201);
     return (res.json() as { item: Row }).item;
   };
@@ -604,21 +607,20 @@ describe("the next planner number (epic #252, design D4)", () => {
 
 describe("editing an item", () => {
   it("lets a member edit an item another member reported", async () => {
-    const added = await app.inject({ method: "POST", url: "/api/planner", headers: headers("s-anna"), payload: { title: "Anna's idea", kind: "idea", area: "Main" } });
+    const added = await app.inject({ method: "POST", url: "/api/planner", headers: headers("s-anna"), payload: { title: "Anna's idea", kind: "idea", projectIds: [id.beacon], area: "Main" } });
     const itemId = (added.json() as { item: Item }).item.id;
     const res = await app.inject({
       method: "PATCH",
       url: `/api/planner/${itemId}`,
       headers: headers("s-ben"),
-      payload: { title: "Ben's better wording", kind: "query", priority: "urgent", projectId: id.atlas, area: "Queries" },
+      payload: { title: "Ben's better wording", kind: "query", priority: "urgent", projectIds: [id.atlas], area: "Queries" },
     });
     expect(res.statusCode).toBe(200);
     expect((res.json() as { item: Item }).item).toMatchObject({
       title: "Ben's better wording",
       kind: "query",
       priority: "urgent",
-      projectId: id.atlas,
-      projectName: "Atlas",
+      projects: [{ id: id.atlas, name: "Atlas" }],
       area: "Queries",
       reportedBy: "Anna Member",
       status: "new",
@@ -627,10 +629,13 @@ describe("editing an item", () => {
     for (const sess of ["s-anna", "s-vic"]) {
       const list = await app.inject({ method: "GET", url: "/api/planner", headers: headers(sess) });
       const seen = rowsOf(list).find((i) => i.id === itemId);
-      expect(seen).toMatchObject({ title: "Ben's better wording", priority: "urgent", projectName: "Atlas", area: "Queries", reportedBy: "Anna Member" });
+      expect(seen).toMatchObject({ title: "Ben's better wording", priority: "urgent", projects: [{ id: id.atlas, name: "Atlas" }], area: "Queries", reportedBy: "Anna Member" });
     }
-    const cleared =await app.inject({ method: "PATCH", url: `/api/planner/${itemId}`, headers: headers("s-owner"), payload: { projectId: null, area: null } });
-    expect((cleared.json() as { item: Item }).item).toMatchObject({ projectId: null, area: "" });
+    const cleared =await app.inject({ method: "PATCH", url: `/api/planner/${itemId}`, headers: headers("s-owner"), payload: { area: null } });
+    expect((cleared.json() as { item: Item }).item).toMatchObject({ projects: [{ id: id.atlas, name: "Atlas" }], area: "" });
+    const none = await app.inject({ method: "PATCH", url: `/api/planner/${itemId}`, headers: headers("s-owner"), payload: { projectIds: [] } });
+    expect(none.statusCode).toBe(400);
+    expect(none.json()).toEqual({ error: "pick at least one project" });
   });
 
   it("refuses an empty title on edit", async () => {
@@ -653,7 +658,7 @@ describe("editing an item", () => {
   });
 
   it("refuses moving an item to another organisation's project", async () => {
-    const res = await app.inject({ method: "PATCH", url: `/api/planner/${id["Atlas idea"]}`, headers: headers("s-owner"), payload: { projectId: id.gproj } });
+    const res = await app.inject({ method: "PATCH", url: `/api/planner/${id["Atlas idea"]}`, headers: headers("s-owner"), payload: { projectIds: [id.gproj] } });
     expect(res.statusCode).toBe(404);
   });
 });
@@ -689,7 +694,7 @@ describe("importing a sheet tab", () => {
         method: "POST",
         url: "/api/planner/import",
         headers: headers(sess),
-        payload: { csv: SHEET, projectId: id.beacon, area: "Main", kind: "bug" },
+        payload: { csv: SHEET, projectIds: [id.beacon], area: "Main", kind: "bug" },
       });
       expect(res.statusCode).toBe(403);
       expect(res.json()).toEqual({ error: "only an admin or owner can do this" });
@@ -703,7 +708,7 @@ describe("importing a sheet tab", () => {
       method: "POST",
       url: "/api/planner/import",
       headers: headers("s-owner"),
-      payload: { csv: "Issue,Reported Date\nA,16-Nov-2026", projectId: id.beacon, area: "Main", kind: "bug" },
+      payload: { csv: "Issue,Reported Date\nA,16-Nov-2026", projectIds: [id.beacon], area: "Main", kind: "bug" },
     });
     expect(res.statusCode).toBe(400);
     expect(res.json()).toEqual({ error: 'the file has no "Reported Issue" column' });
@@ -713,9 +718,9 @@ describe("importing a sheet tab", () => {
   it("refuses a missing area, a bad kind and another organisation's project", async () => {
     const send = (payload: Record<string, unknown>) =>
       app.inject({ method: "POST", url: "/api/planner/import", headers: headers("s-owner"), payload: { csv: SHEET, ...payload } });
-    expect((await send({ projectId: id.beacon, kind: "bug" })).statusCode).toBe(400);
-    expect((await send({ projectId: id.beacon, area: "Main", kind: "task" })).statusCode).toBe(400);
-    expect((await send({ projectId: id.gproj, area: "Main", kind: "bug" })).statusCode).toBe(404);
+    expect((await send({ projectIds: [id.beacon], kind: "bug" })).statusCode).toBe(400);
+    expect((await send({ projectIds: [id.beacon], area: "Main", kind: "task" })).statusCode).toBe(400);
+    expect((await send({ projectIds: [id.gproj], area: "Main", kind: "bug" })).statusCode).toBe(404);
   });
 
   it("adds the readable rows beside the existing items and reports the rest", async () => {
@@ -724,7 +729,7 @@ describe("importing a sheet tab", () => {
       method: "POST",
       url: "/api/planner/import",
       headers: headers("s-owner"),
-      payload: { csv: SHEET, projectId: id.beacon, area: "Main", kind: "bug" },
+      payload: { csv: SHEET, projectIds: [id.beacon], area: "Main", kind: "bug" },
     });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({
@@ -750,9 +755,9 @@ describe("importing a sheet tab", () => {
       .where(and(eq(plannerItems.orgId, id.acme!), eq(plannerItems.sheetNumber, "20")));
     expect(imported).toHaveLength(1);
     const it0 = imported[0]!;
-    expect([it0.title, it0.projectId, it0.area, it0.kind, it0.priority, it0.status, it0.reportedBy, it0.reportedOn, it0.reportedByUserId]).toEqual([
+    expect(await deps.dbh.db.select().from(plannerItemProjects).where(eq(plannerItemProjects.itemId, it0.id))).toEqual([{ itemId: it0.id, projectId: id.beacon }]);
+    expect([it0.title, it0.area, it0.kind, it0.priority, it0.status, it0.reportedBy, it0.reportedOn, it0.reportedByUserId]).toEqual([
       "Imported: calls marked NotConnected",
-      id.beacon,
       "Main",
       "bug",
       "high",
@@ -775,7 +780,7 @@ describe("importing a sheet tab", () => {
     const list = await app.inject({ method: "GET", url: `/api/planner?${ALL}`, headers: headers("s-anna") });
     const all = rowsOf(list);
     expect(all.find((i) => i.title === "Imported: callback time")?.status).toBe("in_progress");
-    expect(all.find((i) => i.title === "Imported: calls marked NotConnected")).toMatchObject({ projectName: "Beacon", area: "Main" });
+    expect(all.find((i) => i.title === "Imported: calls marked NotConnected")).toMatchObject({ projects: [{ id: id.beacon, name: "Beacon" }], area: "Main" });
 
     const audit = await deps.dbh.db.select().from(auditLog).where(and(eq(auditLog.orgId, id.acme!), eq(auditLog.action, "planner.import")));
     expect(audit).toHaveLength(1);
@@ -787,7 +792,7 @@ describe("importing a sheet tab", () => {
       method: "POST",
       url: "/api/planner/import",
       headers: headers("s-owner"),
-      payload: { csv: SHEET, projectId: id.beacon, area: "Main", kind: "bug" },
+      payload: { csv: SHEET, projectIds: [id.beacon], area: "Main", kind: "bug" },
     });
     expect(res.statusCode).toBe(200);
     const twenty = await deps.dbh.db
@@ -808,7 +813,7 @@ describe("importing a sheet tab", () => {
       method: "POST",
       url: "/api/planner/import",
       headers: headers("s-owner"),
-      payload: { csv: today, projectId: id.beacon, area: "Sheet today", kind: "bug" },
+      payload: { csv: today, projectIds: [id.beacon], area: "Sheet today", kind: "bug" },
     });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ added: 3, skipped: [], notes: [], summary: ['2 rows with status "Done" were read as Closed'] });
@@ -832,7 +837,7 @@ describe("importing a sheet tab", () => {
       method: "POST",
       url: "/api/planner/import",
       headers: { cookie: "console_session=s-owner", "content-type": "application/json" },
-      payload: { csv: SHEET, projectId: id.beacon, area: "Main", kind: "bug" },
+      payload: { csv: SHEET, projectIds: [id.beacon], area: "Main", kind: "bug" },
     });
     expect(res.statusCode).toBe(403);
   });
@@ -844,7 +849,7 @@ const delHeaders = (sess: string) => ({ cookie: `console_session=${sess}`, "x-co
 const readItem = async (itemId: string, sess = "s-anna") =>
   (await app.inject({ method: "GET", url: `/api/planner/${itemId}`, headers: headers(sess) })).json() as { item: Item; comments: Comment[]; role: string };
 const addItem = async (title: string) => {
-  const res = await app.inject({ method: "POST", url: "/api/planner", headers: headers("s-anna"), payload: { title, kind: "idea", projectId: id.beacon, area: "Main" } });
+  const res = await app.inject({ method: "POST", url: "/api/planner", headers: headers("s-anna"), payload: { title, kind: "idea", projectIds: [id.beacon], area: "Main" } });
   expect(res.statusCode).toBe(201);
   return (res.json() as { item: Item }).item.id;
 };

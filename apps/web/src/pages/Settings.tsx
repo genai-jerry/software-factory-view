@@ -284,6 +284,9 @@ function ProjectsSection({ orgId, canEdit }: { orgId: string; canEdit: boolean }
   return (
     <div style={{ marginBottom: "1.25rem" }}>
       {projects.map((p) => (
+        <ProjectPeople key={`people-${p.id}`} projectId={p.id} name={p.name} canEdit={canEdit} />
+      ))}
+      {projects.map((p) => (
         <ReleasePermissions key={p.id} projectId={p.id} name={p.name} canEdit={canEdit} />
       ))}
       <h3>Projects</h3>
@@ -372,6 +375,61 @@ function ProjectsSection({ orgId, canEdit }: { orgId: string; canEdit: boolean }
           )}
         </>
       )}
+    </div>
+  );
+}
+
+/** Who is in a project: the people who see its issues in the Planner. */
+export function ProjectPeople({ projectId, name, canEdit }: { projectId: string; name: string; canEdit: boolean }) {
+  const qc = useQueryClient();
+  const key = ["project-members", projectId];
+  const q = useQuery({
+    queryKey: key,
+    queryFn: () =>
+      api.get<{ people: Array<{ userId: string; login: string; name: string | null; role: string; added: boolean; always: boolean }> }>(
+        `/api/projects/${projectId}/members`,
+      ),
+  });
+  const [draft, setDraft] = useState<string[] | null>(null);
+  const save = useMutation({
+    mutationFn: (userIds: string[]) => api.post<{ ok: boolean }>(`/api/projects/${projectId}/members`, { userIds }),
+    onSuccess: () => {
+      setDraft(null);
+      void qc.invalidateQueries({ queryKey: key });
+      void qc.invalidateQueries({ queryKey: ["planner"] });
+    },
+  });
+  if (!q.data) return null;
+  const picked = draft ?? q.data.people.filter((p) => p.added).map((p) => p.userId);
+  return (
+    <div style={{ marginBottom: "1rem" }}>
+      <h3>People in {name}</h3>
+      <p className="muted">They see this project's issues in the Planner. Owners and admins always do. Someone who is not listed has to sign in to Compass once first.</p>
+      <fieldset className="perm-column">
+        <legend className="sr-only">People in {name}</legend>
+        {q.data.people.map((p) => (
+          <label key={p.userId} className="perm-member">
+            <input
+              type="checkbox"
+              disabled={!canEdit || p.always}
+              checked={p.always || picked.includes(p.userId)}
+              onChange={(e) => setDraft(e.target.checked ? [...picked, p.userId] : picked.filter((u) => u !== p.userId))}
+            />
+            <span className="wrap-anywhere">
+              {p.name ? `${p.name} (@${p.login})` : `@${p.login}`}
+              {p.always && <span className="muted"> — {p.role}</span>}
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      {canEdit && (
+        <div className="row" style={{ marginTop: "0.5rem" }}>
+          <button className="primary" aria-label={`Save people in ${name}`} disabled={!draft || save.isPending} onClick={() => save.mutate(picked)}>
+            {save.isPending ? "Saving…" : "Save"}
+          </button>
+        </div>
+      )}
+      {save.isError && <div className="banner error">{(save.error as ApiError).message}</div>}
     </div>
   );
 }

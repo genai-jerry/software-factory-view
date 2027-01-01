@@ -30,8 +30,7 @@ function item(over: Partial<PlannerItem>): PlannerItem {
   return {
     id: "i1",
     orgId: "o1",
-    projectId: "p1",
-    projectName: "Beacon",
+    projects: [{ id: "p1", name: "Beacon" }],
     area: "Main",
     title: "Not Interested prospect being called",
     kind: "bug",
@@ -51,7 +50,7 @@ function item(over: Partial<PlannerItem>): PlannerItem {
 
 const open = item({});
 const query = item({ id: "i2", title: "Which leads count as booked?", kind: "query", priority: "low", status: "in_progress", area: "Queries", reportedBy: "Internal", reportedOn: "2026-11-18" });
-const loose = item({ id: "i3", title: "Dark theme for the leads page", kind: "idea", priority: "medium", projectId: null, projectName: null, area: "" });
+const loose = item({ id: "i3", title: "Dark theme for the leads page", kind: "idea", priority: "medium", projects: [], area: "" });
 const closed = item({ id: "i4", title: "Discrepancy in call status marking", status: "closed", reportedBy: "Internal" });
 
 /**
@@ -66,7 +65,7 @@ function listFor(statuses: string[], role = "member", area: string | null = null
   const rows: PlannerRow[] = shown.map((i) => ({ ...i, commentLines: 0, latestComment: null }));
   const names = [...new Set(all.map((i) => i.area))].sort((a, b) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b)));
   const areas = names.map((a) => ({ area: a, count: byStatus.filter((i) => i.area === a).length }));
-  return { orgs: [{ id: "o1", role }], rows, total: rows.length, page: 1, pageSize: 50, areas, reporters: [] };
+  return { orgs: [{ id: "o1", role }], projects: [{ id: "p1", name: "Beacon", orgId: "o1", canWrite: role !== "viewer" }], noProject: role === "admin" || role === "owner" ? 1 : null, rows, total: rows.length, page: 1, pageSize: 50, areas, reporters: [] };
 }
 
 function areaOf(url: URL): string | null {
@@ -393,7 +392,7 @@ describe("Planner page", () => {
       kind: "bug",
       priority: "urgent",
       area: "Main",
-      projectId: "p1",
+      projectIds: ["p1"],
     });
   });
 
@@ -650,7 +649,8 @@ describe("Planner import screen", () => {
 
   async function fillAndImport(sheet: HTMLElement, csv = sheetCsv) {
     await userEvent.upload(within(sheet).getByLabelText("CSV file"), new File([csv], "Main.csv", { type: "text/csv" }));
-    await userEvent.selectOptions(within(sheet).getByLabelText("Project"), "p1");
+    // The only project there is comes ticked.
+    expect(within(sheet).getByRole("checkbox", { name: "Beacon" })).toBeChecked();
     await userEvent.type(within(sheet).getByLabelText("Area"), "Main");
     await userEvent.selectOptions(within(sheet).getByLabelText("Kind for rows without one"), "bug");
     await userEvent.click(within(sheet).getByRole("button", { name: "Import" }));
@@ -673,7 +673,7 @@ describe("Planner import screen", () => {
     });
     const sheet = await openImport();
     await fillAndImport(sheet);
-    expect(api.post).toHaveBeenCalledWith("/api/planner/import", { csv: sheetCsv, area: "Main", kind: "bug", projectId: "p1" });
+    expect(api.post).toHaveBeenCalledWith("/api/planner/import", { csv: sheetCsv, area: "Main", kind: "bug", projectIds: ["p1"] });
     expect(await within(sheet).findByText("Added 5 items.")).toBeInTheDocument();
     const skipped = within(sheet).getByRole("list", { name: "Rows skipped" });
     expect(skipped).toHaveTextContent("Row 7: no title");
@@ -683,7 +683,7 @@ describe("Planner import screen", () => {
     expect(within(sheet).getByRole("list", { name: "Import summary" })).toHaveTextContent('2 rows with status "Done" were read as Closed');
   });
 
-  it("imports into the admin's organisation when no project is chosen", async () => {
+  it("needs a project before it imports", async () => {
     role = "admin";
     vi.mocked(api.post).mockResolvedValue({ added: 1, skipped: [], notes: [] });
     renderAt("/planner");
@@ -691,8 +691,13 @@ describe("Planner import screen", () => {
     const sheet = screen.getByRole("dialog", { name: "Import from sheet" });
     await userEvent.upload(within(sheet).getByLabelText("CSV file"), new File([sheetCsv], "Main.csv", { type: "text/csv" }));
     await userEvent.type(within(sheet).getByLabelText("Area"), "Queries");
+    await userEvent.click(within(sheet).getByRole("checkbox", { name: "Beacon" }));
     await userEvent.click(within(sheet).getByRole("button", { name: "Import" }));
-    expect(api.post).toHaveBeenCalledWith("/api/planner/import", { csv: sheetCsv, area: "Queries", kind: "idea", orgId: "o1" });
+    expect(within(sheet).getByRole("alert")).toHaveTextContent("Pick at least one project.");
+    expect(api.post).not.toHaveBeenCalled();
+    await userEvent.click(within(sheet).getByRole("checkbox", { name: "Beacon" }));
+    await userEvent.click(within(sheet).getByRole("button", { name: "Import" }));
+    expect(api.post).toHaveBeenCalledWith("/api/planner/import", { csv: sheetCsv, area: "Queries", kind: "idea", projectIds: ["p1"] });
     expect(await within(sheet).findByText("Added 1 item.")).toBeInTheDocument();
   });
 
@@ -764,7 +769,7 @@ describe("Planner page — Shape this and Investigate this", () => {
       { id: "r9", fullName: "acme/lens-app", projectId: "p9", projectName: "Lens", factoryEnabled: true },
       { id: "r1", fullName: "acme/beacon-api", projectId: "p1", projectName: "Beacon", factoryEnabled: true },
       { id: "r2", fullName: "acme/beacon-web", projectId: "p1", projectName: "Beacon", factoryEnabled: true },
-      { id: "r5", fullName: "acme/loose-tool", projectId: null, projectName: null, factoryEnabled: true },
+      { id: "r5", fullName: "acme/loose-tool", projects: [], factoryEnabled: true },
     ],
   };
 
@@ -1082,7 +1087,7 @@ describe("Planner grid — editing in place", () => {
  * create keeps the text and says why.
  */
 describe("Planner grid — entry rows", () => {
-  const typed = item({ id: "n1", title: "Callback reminders for no-shows", kind: "idea", priority: "medium", status: "new", area: "", projectId: null, projectName: null, reportedBy: "Asha", reportedOn: "2026-12-31", sheetNumber: "1" });
+  const typed = item({ id: "n1", title: "Callback reminders for no-shows", kind: "idea", priority: "medium", status: "new", area: "", projects: [], reportedBy: "Asha", reportedOn: "2026-12-31", sheetNumber: "1" });
   const top = () => screen.getByRole("textbox", { name: "New issue at the top" });
   const bottom = () => screen.getByRole("textbox", { name: "New issue at the bottom" });
 
@@ -1111,7 +1116,7 @@ describe("Planner grid — entry rows", () => {
     const box = top();
     expect(box).toHaveAttribute("placeholder", "Type a new issue and press Enter");
     await userEvent.type(box, "  Callback reminders for no-shows  {Enter}");
-    expect(api.post).toHaveBeenCalledWith("/api/planner", { orgId: "o1", title: "Callback reminders for no-shows", kind: "idea", area: "" });
+    expect(api.post).toHaveBeenCalledWith("/api/planner", { projectIds: ["p1"], title: "Callback reminders for no-shows", kind: "idea", area: "" });
     await waitFor(() => expect(bodyRows()[0]![1]).toBe("Callback reminders for no-shows"));
     expect(bodyRows()[0]).toEqual(["1", "Callback reminders for no-shows", "ShapeInvestigate", "Idea", "Asha", "31 Dec 2026", "Medium", "New", ""]);
     expect(top()).toHaveValue("");
@@ -1144,7 +1149,7 @@ describe("Planner grid — entry rows", () => {
     renderAt("/planner?area=Queries");
     await screen.findByRole("table");
     await userEvent.type(top(), "Callback reminders for no-shows{Enter}");
-    expect(api.post).toHaveBeenCalledWith("/api/planner", { orgId: "o1", title: "Callback reminders for no-shows", kind: "idea", area: "Queries" });
+    expect(api.post).toHaveBeenCalledWith("/api/planner", { projectIds: ["p1"], title: "Callback reminders for no-shows", kind: "idea", area: "Queries" });
   });
 
   it("lets the new row join the sorted list when the tab changes", async () => {
@@ -1228,6 +1233,28 @@ describe("Planner grid — under 1024px", () => {
   });
   afterEach(() => {
     window.matchMedia = original;
+  });
+
+  it("adds an issue from the Add issue button, in the one project there is", async () => {
+    vi.mocked(api.post).mockResolvedValue({ item: item({ id: "n2", title: "Seen on the phone" }) });
+    renderAt("/planner?area=Queries");
+    await userEvent.click(await screen.findByRole("button", { name: "Add issue" }));
+    const sheet = within(screen.getByRole("dialog", { name: "Add issue" }));
+    await userEvent.click(sheet.getByRole("button", { name: "Add issue" }));
+    expect(sheet.getByRole("alert")).toHaveTextContent("The title is required.");
+    expect(api.post).not.toHaveBeenCalled();
+    await userEvent.type(sheet.getByLabelText("Title"), " Seen on the phone ");
+    await userEvent.selectOptions(sheet.getByLabelText("Kind"), "bug");
+    await userEvent.click(sheet.getByRole("button", { name: "Add issue" }));
+    expect(api.post).toHaveBeenCalledWith("/api/planner", { title: "Seen on the phone", kind: "bug", priority: "medium", projectIds: ["p1"], area: "Queries" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add issue" })).toBeNull());
+  });
+
+  it("gives a viewer no Add issue button", async () => {
+    role = "viewer";
+    renderAt("/planner");
+    await screen.findByRole("table");
+    expect(screen.queryByRole("button", { name: "Add issue" })).toBeNull();
   });
 
   it("shows four columns as plain text, with no entry row and nothing to edit", async () => {
@@ -1326,5 +1353,64 @@ describe("Planner grid — the Work column", () => {
     renderAt("/planner");
     await screen.findByRole("table");
     expect(screen.queryByRole("button", { name: /^(Shape|Investigate): / })).toBeNull();
+  });
+});
+
+describe("Planner page — projects", () => {
+  const two = [
+    { id: "p1", name: "Beacon", orgId: "o1", canWrite: true },
+    { id: "p9", name: "Lens", orgId: "o1", canWrite: true },
+  ];
+
+  it("filters by project from the address and the picker, and drops the area with it", async () => {
+    serveList({ projects: two });
+    renderAt("/planner?project=p9&area=Main");
+    const pick = await screen.findByLabelText("Project");
+    expect(pick).toHaveValue("p9");
+    expect(api.get).toHaveBeenCalledWith("/api/planner?page=1&project=p9&area=Main");
+    expect(within(pick).getAllByRole("option").map((o) => o.textContent)).toEqual(["All my projects", "Beacon", "Lens"]);
+    await userEvent.selectOptions(pick, "p1");
+    expect(screen.getByLabelText("address")).toHaveTextContent("/planner?project=p1");
+  });
+
+  it("asks which project a typed issue goes to, unless the page already says", async () => {
+    serveList({ projects: two });
+    vi.mocked(api.post).mockResolvedValue({ item: item({ id: "n3", title: "Typed" }) });
+    renderAt("/planner");
+    const box = await screen.findByLabelText("New issue at the top");
+    await userEvent.type(box, "Typed{Enter}");
+    expect(screen.getByRole("alert")).toHaveTextContent("Pick at least one project.");
+    expect(api.post).not.toHaveBeenCalled();
+    await userEvent.selectOptions(screen.getAllByLabelText("Project for the new issue")[0]!, "p9");
+    await userEvent.type(box, "{Enter}");
+    expect(api.post).toHaveBeenCalledWith("/api/planner", { projectIds: ["p9"], title: "Typed", kind: "idea", area: "" });
+  });
+
+  it("lets an admin put every issue without a project into one", async () => {
+    role = "admin";
+    serveList({ projects: two, noProject: 3, total: 3 });
+    vi.mocked(api.post).mockResolvedValue({ assigned: 3 });
+    renderAt("/planner?project=none&kind=idea");
+    await userEvent.selectOptions(await screen.findByLabelText(/Put all 3 issues listed here in/), "p1");
+    await userEvent.click(screen.getByRole("button", { name: "Put in project" }));
+    expect(api.post).toHaveBeenCalledWith("/api/planner/assign?project=none&kind=idea", { projectIds: ["p1"] });
+    expect(await screen.findByText("3 issues were put in the project.")).toBeInTheDocument();
+  });
+
+  it("tells a person in no project what to do, and offers them nothing else", async () => {
+    serveList({ projects: [], rows: [], total: 0, areas: [] });
+    renderAt("/planner");
+    expect(await screen.findByText(/You are not in any project yet/)).toBeInTheDocument();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("says so when a shared address names a project the person is not in", async () => {
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      if (path.includes("project=p7")) throw new ApiError(404, "project not found");
+      return listFor([], role);
+    });
+    renderAt("/planner?project=p7");
+    await userEvent.click(await screen.findByRole("button", { name: "Show my projects" }));
+    expect(await screen.findByRole("table")).toBeInTheDocument();
   });
 });

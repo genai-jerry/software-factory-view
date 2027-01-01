@@ -12,9 +12,11 @@ import {
   PLANNER_PRIORITIES,
   PLANNER_PRIORITY_LABEL,
   PLANNER_STATUSES,
+  PROJECT_REQUIRED_MESSAGE,
   TITLE_REQUIRED_MESSAGE,
   canWritePlanner,
   commentCellText,
+  entryProject,
   formatReportedOn,
   itemStatusLabel,
   itemStatuses,
@@ -31,7 +33,7 @@ import {
   type HeaderFilterKey,
   type PlannerFilters,
 } from "../lib/planner-filters.js";
-import type { PlannerItem, PlannerKind, PlannerListPage, PlannerPriority, PlannerRow, PlannerStatus } from "../types.js";
+import type { PlannerItem, PlannerKind, PlannerListPage, PlannerPriority, PlannerProject, PlannerRow, PlannerStatus } from "../types.js";
 
 /**
  * The Planner grid (epic #252, Task 4; design "Task 4"): one table in the
@@ -144,8 +146,11 @@ export function PlannerGrid({
     else setSheetOpen(false);
   }, [narrow]);
   const roleOf = (orgId: string) => data.orgs.find((o) => o.id === orgId)?.role;
-  // The organisation an entry row adds to: the first one this person may write in.
-  const entryOrg = data.orgs.find((o) => canWritePlanner(o.role))?.id ?? null;
+  // The projects an entry row may add to, and the one it uses without asking.
+  const writable = data.projects.filter((p) => p.canWrite);
+  const known = entryProject(writable, filters.project);
+  const [pickedProject, setPickedProject] = useState("");
+  const entryInto = known ?? (writable.some((p) => p.id === pickedProject) ? pickedProject : "");
   // The open tab's area; All is no area (spec "New row takes the open area tab").
   const entryArea = chosen ? (chosen.area ?? "") : (filters.area ?? "");
   const [pinnedState, setPinned] = useState<Pinned>({ listKey, top: [], bottom: [] });
@@ -178,7 +183,16 @@ export function PlannerGrid({
     />
   );
   const entry = (where: "top" | "bottom") =>
-    entryOrg && !narrow ? <EntryRow where={where} orgId={entryOrg} area={entryArea} onCreated={(row) => pin(where, row)} /> : null;
+    writable.length > 0 && !narrow ? (
+      <EntryRow
+        where={where}
+        projectId={entryInto}
+        choices={known ? [] : writable}
+        onProject={setPickedProject}
+        area={entryArea}
+        onCreated={(row) => pin(where, row)}
+      />
+    ) : null;
   const empty = filtering
     ? "No items match these filters."
     : data.total === 0
@@ -259,7 +273,7 @@ export function PlannerGrid({
             )}
             {pinned.bottom.map((row) => rowOf(row, true))}
           </tbody>
-          {entryOrg && !narrow && <tfoot>{entry("bottom")}</tfoot>}
+          {writable.length > 0 && !narrow && <tfoot>{entry("bottom")}</tfoot>}
         </table>
       </div>
       {open && (
@@ -566,19 +580,26 @@ function useCellSave(row: PlannerRow, onSaved?: (item: PlannerItem) => void) {
  */
 function EntryRow({
   where,
-  orgId,
+  projectId,
+  choices,
+  onProject,
   area,
   onCreated,
 }: {
   where: "top" | "bottom";
-  orgId: string;
+  /** The project the item goes to; "" until one is picked. */
+  projectId: string;
+  /** The projects to pick from; empty when the page already decides it. */
+  choices: PlannerProject[];
+  onProject: (id: string) => void;
   area: string;
   onCreated: (row: PlannerRow) => void;
 }) {
   const qc = useQueryClient();
   const [text, setText] = useState("");
+  const [unplaced, setUnplaced] = useState(false);
   const create = useMutation({
-    mutationFn: (title: string) => api.post<{ item: PlannerItem }>("/api/planner", { orgId, title, kind: "idea", area }),
+    mutationFn: (title: string) => api.post<{ item: PlannerItem }>("/api/planner", { projectIds: [projectId], title, kind: "idea", area }),
     onSuccess: (r) => {
       onCreated({ ...r.item, commentLines: 0, latestComment: null });
       setText("");
@@ -602,12 +623,31 @@ function EntryRow({
       setText("");
       return;
     }
+    if (!projectId) return setUnplaced(true);
     create.mutate(title);
   }
   return (
     <tr className={`planner-entry planner-entry-${where}`}>
       <td className="planner-no" />
       <td className="planner-issue" colSpan={PLANNER_COLUMNS.length - 1}>
+        {choices.length > 0 && (
+          <select
+            className="planner-entry-project"
+            aria-label="Project for the new issue"
+            value={projectId}
+            onChange={(e) => {
+              setUnplaced(false);
+              onProject(e.target.value);
+            }}
+          >
+            <option value="">Pick a project</option>
+            {choices.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        )}
         <input
           className="planner-cell-input planner-entry-input"
           aria-label={where === "top" ? "New issue at the top" : "New issue at the bottom"}
@@ -621,7 +661,7 @@ function EntryRow({
           }}
           onKeyDown={onKey}
         />
-        <CellError message={create.error ? errorText(create.error) : null} />
+        <CellError message={unplaced && !projectId ? PROJECT_REQUIRED_MESSAGE : create.error ? errorText(create.error) : null} />
       </td>
     </tr>
   );

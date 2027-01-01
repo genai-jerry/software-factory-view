@@ -1,5 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -11,6 +11,7 @@ import {
   PLANNER_PRIORITIES,
   PLANNER_STATUSES,
   plannerComments,
+  plannerItemProjects,
   plannerItems,
   projects,
   shapeConversations,
@@ -61,7 +62,6 @@ describe("planner tables", () => {
     expect(item.priority).toBe("medium");
     expect(item.area).toBe("");
     expect(item.reportedOn).toBe("2026-11-16");
-    expect(item.projectId).toBeNull();
     expect(item.conversationId).toBeNull();
 
     // Every row carries its organisation, so a scoped read never sees another's.
@@ -94,11 +94,12 @@ describe("planner tables", () => {
   it("deleting the project or the conversation keeps the item", async () => {
     const [proj] = await db.insert(projects).values({ orgId, name: "Beacon" }).returning();
     const [conv] = await db.insert(shapeConversations).values({ orgId, userId, title: "c", scope: "new" }).returning();
-    const item = await newItem({ projectId: proj!.id, conversationId: conv!.id });
+    const item = await newItem({ conversationId: conv!.id });
+    await db.insert(plannerItemProjects).values({ itemId: item.id, projectId: proj!.id });
     await db.delete(projects).where(eq(projects.id, proj!.id));
     await db.delete(shapeConversations).where(eq(shapeConversations.id, conv!.id));
     const [kept] = await db.select().from(plannerItems).where(eq(plannerItems.id, item.id));
-    expect(kept!.projectId).toBeNull();
+    expect(await db.select().from(plannerItemProjects)).toEqual([]);
     expect(kept!.conversationId).toBeNull();
   });
 });
@@ -164,5 +165,17 @@ describe("planner code lists", () => {
   it("ranks Urgent first and statuses in lifecycle order", () => {
     expect([...PLANNER_PRIORITIES].sort((a, b) => a.rank - b.rank).map((p) => p.label)).toEqual(["Urgent", "High", "Medium", "Low"]);
     expect(PLANNER_STATUSES.map((s) => s.label)).toEqual(["New", "Shaping", "In progress", "Needs confirmation", "Closed"]);
+  });
+
+  it("keeps each item's project when the planner moves to one or more projects (0039)", async () => {
+    const [proj] = await db.insert(projects).values({ orgId, name: "Kept" }).returning();
+    const placed = await newItem({ title: "had a project" });
+    const loose = await newItem({ title: "had none" });
+    await db.execute(sql`UPDATE planner_items SET project_id = ${proj!.id} WHERE id = ${placed.id}`);
+    const file = await readFile(join(dirname(fileURLToPath(import.meta.url)), "../migrations/0039_planner_projects.sql"), "utf8");
+    // Twice: a re-run adds nothing.
+    for (let n = 0; n < 2; n++) for (const stmt of file.split("--> statement-breakpoint")) await db.execute(sql.raw(stmt));
+    expect(await db.select().from(plannerItemProjects).where(eq(plannerItemProjects.itemId, placed.id))).toEqual([{ itemId: placed.id, projectId: proj!.id }]);
+    expect(await db.select().from(plannerItemProjects).where(eq(plannerItemProjects.itemId, loose.id))).toEqual([]);
   });
 });
