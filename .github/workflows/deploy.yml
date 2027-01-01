@@ -106,7 +106,7 @@ jobs:
         run: echo "version=$(pnpm --filter @console/web exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
       - name: Cache the browser
         if: steps.phone.outcome == 'success'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.phone.outputs.version }}
@@ -122,7 +122,7 @@ jobs:
       # holds the screenshots and traces behind it.
       - name: Phone check report
         if: failure() && steps.phone.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: phone-check-report
           path: |
