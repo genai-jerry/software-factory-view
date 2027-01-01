@@ -26,12 +26,12 @@ function lanesFor(item: Pick<PlannerItem, "kind">): Lane[] {
 /**
  * The choices for where a conversation from an item runs: the Shape page's
  * own list (design "Task 8"), without "something new", with the item's
- * project — "All of <project>" and its repositories — moved to the front.
+ * projects — "All of <project>" and its repositories — moved to the front.
  */
-export function plannerTargetOptions(enabled: ShapeTarget[], projectId: string | null): Array<{ value: string; label: string }> {
+export function plannerTargetOptions(enabled: ShapeTarget[], projectIds: string[]): Array<{ value: string; label: string }> {
   const options = targetOptions(enabled).filter((o) => o.value !== NEW_PRODUCT);
-  if (!projectId) return options;
-  const inProject = new Set([`project:${projectId}`, ...enabled.filter((t) => t.projectId === projectId).map((t) => t.id)]);
+  const mine = (id: string | null) => id !== null && projectIds.includes(id);
+  const inProject = new Set([...projectIds.map((id) => `project:${id}`), ...enabled.filter((t) => mine(t.projectId)).map((t) => t.id)]);
   return [...options.filter((o) => inProject.has(o.value)), ...options.filter((o) => !inProject.has(o.value))];
 }
 
@@ -83,7 +83,7 @@ function StartForm({ item, lane, onCancel }: { item: PlannerItem; lane: Lane; on
     queryFn: () => api.get<{ targets: ShapeTarget[] }>("/api/work/targets"),
   });
   const enabled = (targets.data?.targets ?? []).filter((t) => t.factoryEnabled);
-  const options = plannerTargetOptions(enabled, item.projectId);
+  const options = plannerTargetOptions(enabled, item.projects.map((p) => p.id));
   const chosen = choice || options[0]?.value || "";
   const pickId = useId();
 

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { CredentialStore, encryptSecret, loadConfig } from "@console/core";
-import { estates, memberships, orgs, plannerComments, plannerItems, projects, repos, sessions, shapeConversations, users } from "@console/db";
+import { estates, memberships, orgs, plannerComments, plannerItemProjects, plannerItems, projectMembers, projects, repos, sessions, shapeConversations, users } from "@console/db";
 import { and, asc, eq } from "drizzle-orm";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
@@ -88,14 +88,16 @@ beforeAll(async () => {
   const seeded = await d
     .insert(plannerItems)
     .values([
-      { orgId: acme.id, projectId: beacon.id, area: "Main", title: "Callback reminders", kind: "idea", priority: "high", status: "new", reportedBy: "Internal", reportedOn: "2026-11-16" },
-      { orgId: acme.id, projectId: beacon.id, area: "Main", title: "Calls marked NotConnected", kind: "bug", priority: "urgent", status: "new", reportedBy: "Internal", reportedOn: "2026-11-16" },
-      { orgId: acme.id, projectId: beacon.id, area: "Queries", title: "Call back time", kind: "query", priority: "low", status: "new", reportedBy: "Internal", reportedOn: "2026-11-18" },
-      { orgId: acme.id, projectId: null, area: "", title: "Second link", kind: "idea", priority: "medium", status: "new", reportedBy: "Internal", reportedOn: "2026-11-18" },
-      { orgId: globex.id, projectId: null, area: "", title: "Globex secret", kind: "idea", priority: "medium", status: "new", reportedBy: "Gus", reportedOn: "2026-11-20" },
+      { orgId: acme.id, area: "Main", title: "Callback reminders", kind: "idea", priority: "high", status: "new", reportedBy: "Internal", reportedOn: "2026-11-16" },
+      { orgId: acme.id, area: "Main", title: "Calls marked NotConnected", kind: "bug", priority: "urgent", status: "new", reportedBy: "Internal", reportedOn: "2026-11-16" },
+      { orgId: acme.id, area: "Queries", title: "Call back time", kind: "query", priority: "low", status: "new", reportedBy: "Internal", reportedOn: "2026-11-18" },
+      { orgId: acme.id, area: "", title: "Second link", kind: "idea", priority: "medium", status: "new", reportedBy: "Internal", reportedOn: "2026-11-18" },
+      { orgId: globex.id, area: "", title: "Globex secret", kind: "idea", priority: "medium", status: "new", reportedBy: "Gus", reportedOn: "2026-11-20" },
     ])
     .returning({ id: plannerItems.id, title: plannerItems.title, orgId: plannerItems.orgId });
   for (const s of seeded) id[s.title] = s.id;
+  await d.insert(plannerItemProjects).values(seeded.filter((s) => s.orgId === acme.id).map((s) => ({ itemId: s.id, projectId: beacon.id })));
+  await d.insert(projectMembers).values([anna, ben, vic].map((u) => ({ projectId: beacon.id, userId: u.id })));
   await d.insert(plannerComments).values([
     { orgId: acme.id, itemId: id["Callback reminders"]!, entry: "comment", authorKind: "import", authorName: "Sheet import", body: "16-Nov: asked by the sales team", ordinal: 0 },
     { orgId: acme.id, itemId: id["Callback reminders"]!, entry: "comment", authorKind: "import", authorName: "Sheet import", body: "17-Nov: wants SMS too", ordinal: 1 },
@@ -274,9 +276,10 @@ describe("opening a planner item's conversation as work", () => {
     const item = (
       await d
         .insert(plannerItems)
-        .values({ orgId: id.acme!, projectId: id.beacon!, area: "Main", title, kind: "idea", status: "new", reportedBy: "Internal", reportedOn: "2026-11-20" })
+        .values({ orgId: id.acme!, area: "Main", title, kind: "idea", status: "new", reportedBy: "Internal", reportedOn: "2026-11-20" })
         .returning()
     )[0]!;
+    await d.insert(plannerItemProjects).values({ itemId: item.id, projectId: id.beacon! });
     const res = await start(sess, { repoId: id.repo, plannerItemId: item.id });
     expect(res.statusCode).toBe(200);
     const convId = (res.json() as { id: string }).id;

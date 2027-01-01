@@ -7,6 +7,7 @@ import { auditLog } from "@console/db";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Db } from "@console/db";
 import { canWrite, orgRole, requireAuth, userClient, type AppDeps, type RequestCtx } from "../context.js";
+import { plannerScope } from "../planner-access.js";
 import { isUuid, plannerGrounding } from "./planner.js";
 import { ASK_GONE, askOrchestrator, fetchAsk, isAskState, submitAsk, type AskAnswer, type AskBody, type OrchestratorProxyError } from "../orchestrator-dispatch.js";
 import { renderMarkdown } from "../render.js";
@@ -542,14 +543,14 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     return { id: conv.projectId, name: conv.projectName ?? "", repos: await projectRepos(conv.projectId) };
   }
 
-  /** The item a conversation started from, for the link back; null once the item is deleted. */
+  /** The item a conversation started from, for the link back; null once it is deleted, or when the reader is not in its projects. */
   async function plannerItemRef(ctx: RequestCtx, itemId: string | null): Promise<{ id: string; title: string } | null> {
     if (!itemId) return null;
     const row = (
       await db
         .select({ id: plannerItems.id, title: plannerItems.title })
         .from(plannerItems)
-        .where(and(eq(plannerItems.id, itemId), inArray(plannerItems.orgId, ctx.orgIds)))
+        .where(and(eq(plannerItems.id, itemId), (await plannerScope(deps, ctx)).where))
         .limit(1)
     )[0];
     return row ?? null;
@@ -718,7 +719,7 @@ export function registerShapeRoutes(app: FastifyInstance, deps: AppDeps): void {
     if (req.body?.plannerItemId !== undefined) {
       const itemId = req.body.plannerItemId;
       item = isUuid(itemId)
-        ? ((await db.select().from(plannerItems).where(and(eq(plannerItems.id, itemId), inArray(plannerItems.orgId, ctx.orgIds))).limit(1))[0] ?? null)
+        ? ((await db.select().from(plannerItems).where(and(eq(plannerItems.id, itemId), (await plannerScope(deps, ctx)).where)).limit(1))[0] ?? null)
         : null;
       if (!item) return reply.code(404).send({ error: "item not found" });
       if (!canWrite(await orgRole(deps, ctx, item.orgId))) return reply.code(403).send({ error: "viewers can read the planner but not change it" });

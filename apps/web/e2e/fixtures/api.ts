@@ -755,8 +755,7 @@ const availableModels = {
 function plannerItem(over: Partial<PlannerItem> & { id: string; title: string }): PlannerItem {
   return {
     orgId: IDS.org,
-    projectId: "p1",
-    projectName: "A project with a fairly long name for a phone",
+    projects: [{ id: "p1", name: "A project with a fairly long name for a phone" }],
     area: "Reminders and notifications for customers in every time zone",
     kind: "bug",
     priority: "high",
@@ -783,11 +782,13 @@ const plannerItems: PlannerItem[] = [
     status: "in_progress",
     issue: { url: `https://github.com/${LONG_REPO}/issues/9`, number: 9, repo: LONG_REPO },
   }),
-  plannerItem({ id: "pi-3", title: "A dark theme for the reminders page", kind: "idea", priority: "medium", projectId: null, projectName: null, area: "" }),
+  plannerItem({ id: "pi-3", title: "A dark theme for the reminders page", kind: "idea", priority: "medium", projects: [], area: "" }),
 ];
 
 const plannerList: PlannerListPage = {
   orgs: [{ id: IDS.org, role: "admin" }],
+  projects: [{ id: "p1", name: "A project with a fairly long name for a phone", orgId: IDS.org, canWrite: true }],
+  noProject: 1,
   rows: plannerItems.map((i) => ({ ...i, commentLines: 0, latestComment: null })),
   total: plannerItems.length,
   page: 1,
@@ -890,6 +891,12 @@ export const answers: Record<string, unknown> = {
   "/api/running": { running },
   "/api/board": { columns: [], cards },
   "/api/projects": projects,
+  "/api/projects/p1/members": {
+    people: [
+      { userId: "u-1", login: "tester", name: null, role: "owner", added: false, always: true },
+      { userId: "u-2", login: "a-person-with-a-long-github-login", name: "A Person With A Long Name", role: "member", added: true, always: false },
+    ],
+  },
   "/api/projects/p1/permissions": {
     repos: [LONG_REPO],
     production: ["a-person-with-a-long-github-login"],

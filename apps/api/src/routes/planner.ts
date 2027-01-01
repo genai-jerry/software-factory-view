@@ -7,8 +7,8 @@ import {
   isPlannerKind,
   isPlannerPriority,
   isPlannerStatus,
-  memberships,
   plannerComments,
+  plannerItemProjects,
   plannerItems,
   projects,
   repos,
@@ -23,6 +23,7 @@ import { and, asc, count, desc, eq, exists, gte, ilike, inArray, lte, ne, or, ty
 import { alias } from "drizzle-orm/pg-core";
 import type { FastifyInstance } from "fastify";
 import { canWrite, isAdmin, orgRole, requireAuth, type AppDeps, type OrgRole, type RequestCtx } from "../context.js";
+import { inNoProject, inProjects, plannerScope, type PlannerScope } from "../planner-access.js";
 import { IMPORT_AUTHOR, parseCsv, readSheet } from "../planner-csv.js";
 
 /**
@@ -34,11 +35,16 @@ import { IMPORT_AUTHOR, parseCsv, readSheet } from "../planner-csv.js";
  * `plannerGrounding` is what a conversation started from an item reads about
  * it (Task 6, design D6).
  *
- * Every query is scoped to the caller's organisations with a WHERE clause.
- * An item of another organisation answers 404, never 403, so its existence is
- * not revealed. Viewers read; owners, admins and members write (design D3).
+ * Every query is scoped with a WHERE clause to the items the caller may see:
+ * those of their projects, and everything in an organisation they administer
+ * (planner-access.ts). Any other item answers 404, never 403, so its existence
+ * is not revealed. Viewers read; owners, admins and members write (design D3).
  */
 
+/** The `project` filter's value for items in no project. */
+export const NO_PROJECT = "none";
+const PROJECT_REQUIRED = "pick at least one project";
+const PROJECT_NOT_FOUND = "project not found";
 const VIEWER_REFUSED = "viewers can read the planner but not change it";
 const NOT_FOUND = "item not found";
 const TITLE_REQUIRED = "the title is required";
@@ -59,8 +65,8 @@ const MAX_FILTER_VALUE = 200;
 export interface PlannerItemDto {
   id: string;
   orgId: string;
-  projectId: string | null;
-  projectName: string | null;
+  /** The item's projects the caller may see, by name; empty while nobody has placed it. */
+  projects: Array<{ id: string; name: string }>;
   area: string;
   title: string;
   kind: PlannerKind;
@@ -86,6 +92,10 @@ export interface PlannerRowDto extends PlannerItemDto {
 /** The answer of `GET /api/planner`: one page of rows, the total, and the tabs' counts. */
 export interface PlannerListPage {
   orgs: Array<{ id: string; role: string }>;
+  /** The projects the caller may see in the planner. */
+  projects: PlannerScope["projects"];
+  /** Open items in no project, for an admin to place; null for everyone else. */
+  noProject: number | null;
   rows: PlannerRowDto[];
   total: number;
   page: number;
@@ -140,6 +150,7 @@ const starter = alias(users, "planner_conversation_starter");
 async function loadItems(
   deps: AppDeps,
   ctx: RequestCtx,
+  scope: PlannerScope,
   where: SQL | undefined,
   window?: { limit: number; offset: number },
 ): Promise<PlannerItemDto[]> {
@@ -147,7 +158,6 @@ async function loadItems(
   const query = db
     .select({
       item: plannerItems,
-      projectName: projects.name,
       convId: shapeConversations.id,
       convKind: shapeConversations.kind,
       convTitle: shapeConversations.title,
@@ -157,7 +167,6 @@ async function loadItems(
       issueRepo: repos.fullName,
     })
     .from(plannerItems)
-    .leftJoin(projects, and(eq(projects.id, plannerItems.projectId), eq(projects.orgId, plannerItems.orgId)))
     .leftJoin(shapeConversations, eq(shapeConversations.id, plannerItems.conversationId))
     .leftJoin(starter, eq(starter.id, plannerItems.conversationUserId))
     .leftJoin(repos, eq(repos.id, plannerItems.issueRepoId))
@@ -182,13 +191,23 @@ async function loadItems(
     )
     .groupBy(plannerComments.itemId);
   const countOf = new Map(counts.map((c) => [c.itemId, Number(c.n)]));
+  // Only the projects the caller may see are named; `scope.projects` is in name order.
+  const links = await db
+    .select()
+    .from(plannerItemProjects)
+    .where(
+      inArray(
+        plannerItemProjects.itemId,
+        rows.map((r) => r.item.id),
+      ),
+    );
+  const linked = new Set(links.map((l) => `${l.itemId} ${l.projectId}`));
   return rows.map((r) => {
     const it = r.item;
     return {
       id: it.id,
       orgId: it.orgId,
-      projectId: r.projectName === null ? null : it.projectId,
-      projectName: r.projectName,
+      projects: scope.projects.filter((p) => linked.has(`${it.id} ${p.id}`)).map((p) => ({ id: p.id, name: p.name })),
       area: it.area,
       title: it.title,
       kind: it.kind,
@@ -220,7 +239,8 @@ async function loadItems(
 
 async function loadItem(deps: AppDeps, ctx: RequestCtx, id: string): Promise<PlannerItemDto | null> {
   if (!isUuid(id)) return null;
-  const found = await loadItems(deps, ctx, and(eq(plannerItems.id, id), inArray(plannerItems.orgId, ctx.orgIds)));
+  const scope = await plannerScope(deps, ctx);
+  const found = await loadItems(deps, ctx, scope, and(eq(plannerItems.id, id), scope.where));
   return found[0] ?? null;
 }
 
@@ -284,6 +304,8 @@ function isIsoDate(v: string): boolean {
 
 export interface PlannerListFilters {
   page: number;
+  /** A project id, or "none" for items in no project. Absent = every project the caller sees. */
+  project: string | undefined;
   /** Absent = all areas; "" = No area (D2). */
   area: string | undefined;
   /** Empty = every status but Closed. */
@@ -311,6 +333,8 @@ export function readListQuery(query: Record<string, unknown>): { ok: true; filte
     }
     page = Number(pageRaw);
   }
+  const project = single(query.project);
+  if (project !== undefined && project !== NO_PROJECT && !isUuid(project)) return { ok: false, error: "project must be a project id or none" };
   const area = single(query.area);
   if (area !== undefined && area.length > MAX_FILTER_VALUE) return { ok: false, error: `area is longer than ${MAX_FILTER_VALUE} characters` };
   const statuses = toList(query.status);
@@ -334,6 +358,7 @@ export function readListQuery(query: Record<string, unknown>): { ok: true; filte
     ok: true,
     filters: {
       page,
+      project,
       area,
       statuses: [...new Set(statuses)] as PlannerStatus[],
       kinds: [...new Set(kinds)] as PlannerKind[],
@@ -352,8 +377,8 @@ export function containsPattern(term: string): string {
 }
 
 /** Every condition but the area one (D3: a tab's count follows every other filter). */
-function filterConditions(db: Db, orgIds: string[], f: PlannerListFilters): SQL[] {
-  const conds: SQL[] = [inArray(plannerItems.orgId, orgIds)];
+function filterConditions(db: Db, scope: SQL, f: PlannerListFilters): SQL[] {
+  const conds: SQL[] = [scope];
   if (f.statuses.length === 0) conds.push(ne(plannerItems.status, "closed"));
   else conds.push(inArray(plannerItems.status, f.statuses));
   if (f.kinds.length > 0) conds.push(inArray(plannerItems.kind, f.kinds));
@@ -462,15 +487,18 @@ export async function nextSheetNumber(db: Db, orgId: string, area: string): Prom
   return String(max + 1);
 }
 
-/** A project id that belongs to `orgId`, or null when it does not. */
-async function projectInOrg(deps: AppDeps, orgId: string, projectId: string): Promise<boolean> {
-  if (!isUuid(projectId)) return false;
-  const rows = await deps.dbh.db
-    .select({ id: projects.id })
-    .from(projects)
-    .where(and(eq(projects.id, projectId), eq(projects.orgId, orgId)))
-    .limit(1);
-  return rows.length > 0;
+/**
+ * The projects a write names, checked: at least one, all ones the caller may
+ * see and write in, all of one organisation. Anything else reads as not found.
+ */
+function readProjects(raw: unknown, scope: PlannerScope, orgId?: string): { ok: true; ids: string[]; orgId: string } | { ok: false; code: number; error: string } {
+  if (!Array.isArray(raw) || raw.length === 0) return { ok: false, code: 400, error: PROJECT_REQUIRED };
+  const ids = [...new Set(raw)];
+  const found = ids.map((id) => scope.projects.find((p) => p.id === id));
+  const home = orgId ?? found[0]?.orgId;
+  if (!home || found.some((p) => !p || p.orgId !== home)) return { ok: false, code: 404, error: PROJECT_NOT_FOUND };
+  if (found.some((p) => !p!.canWrite)) return { ok: false, code: 403, error: VIEWER_REFUSED };
+  return { ok: true, ids: ids as string[], orgId: home };
 }
 
 type FieldError = { code: number; error: string };
@@ -488,9 +516,6 @@ function checkFields(body: Record<string, unknown>, creating: boolean): FieldErr
   if (body.area !== undefined && body.area !== null) {
     if (typeof body.area !== "string") return { code: 400, error: "area must be text" };
     if (body.area.trim().length > MAX_AREA) return { code: 400, error: `the area is longer than ${MAX_AREA} characters` };
-  }
-  if (body.projectId !== undefined && body.projectId !== null && typeof body.projectId !== "string") {
-    return { code: 400, error: "projectId must be a project id" };
   }
   return null;
 }
@@ -518,21 +543,27 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
     }
 
     const db = deps.dbh.db;
-    const others = filterConditions(db, orgIds, f);
+    const scope = await plannerScope(deps, ctx, orgIds);
+    if (f.project !== undefined && f.project !== NO_PROJECT && !scope.projects.some((p) => p.id === f.project)) {
+      return reply.code(404).send({ error: PROJECT_NOT_FOUND });
+    }
+    // The scope, narrowed to the picked project: the areas and the reporters follow it too.
+    const within =
+      f.project === undefined ? scope.where : and(scope.where, f.project === NO_PROJECT ? inNoProject(deps) : inProjects(deps, [f.project]))!;
+    const others = filterConditions(db, within, f);
     const conds = f.area === undefined ? others : [...others, eq(plannerItems.area, f.area)];
     const where = and(...conds);
 
     const totalRow = await db.select({ n: count() }).from(plannerItems).where(where);
     const total = Number(totalRow[0]?.n ?? 0);
-    const items = await loadItems(deps, ctx, where, {
+    const items = await loadItems(deps, ctx, scope, where, {
       limit: PLANNER_PAGE_SIZE,
       offset: (f.page - 1) * PLANNER_PAGE_SIZE,
     });
     const rows = await withLatestComments(deps, ctx, items);
 
     // Every area in scope is a tab, even one a filter empties (design "API contract").
-    const scope = inArray(plannerItems.orgId, orgIds);
-    const used = await db.selectDistinct({ area: plannerItems.area }).from(plannerItems).where(scope);
+    const used = await db.selectDistinct({ area: plannerItems.area }).from(plannerItems).where(within);
     const counted = await db
       .select({ area: plannerItems.area, n: count() })
       .from(plannerItems)
@@ -543,15 +574,33 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
       .map((u) => u.area)
       .sort(byAreaName)
       .map((area) => ({ area, count: countOf.get(area) ?? 0 }));
-    const reporters = (await db.selectDistinct({ by: plannerItems.reportedBy }).from(plannerItems).where(scope))
+    const reporters = (await db.selectDistinct({ by: plannerItems.reportedBy }).from(plannerItems).where(within))
       .map((r) => r.by)
       .sort((a, b) => a.localeCompare(b));
 
-    const roles = await db
-      .select({ id: memberships.orgId, role: memberships.role })
-      .from(memberships)
-      .where(and(eq(memberships.userId, ctx.userId), inArray(memberships.orgId, orgIds)));
-    const answer: PlannerListPage = { orgs: roles, rows, total, page: f.page, pageSize: PLANNER_PAGE_SIZE, areas, reporters };
+    // What an admin still has to place; nobody else sees these items or their number.
+    const loose =
+      scope.adminOrgIds.length === 0
+        ? null
+        : Number(
+            (
+              await db
+                .select({ n: count() })
+                .from(plannerItems)
+                .where(and(inArray(plannerItems.orgId, scope.adminOrgIds), ne(plannerItems.status, "closed"), inNoProject(deps)))
+            )[0]?.n ?? 0,
+          );
+    const answer: PlannerListPage = {
+      orgs: scope.orgs,
+      projects: scope.projects,
+      noProject: loose,
+      rows,
+      total,
+      page: f.page,
+      pageSize: PLANNER_PAGE_SIZE,
+      areas,
+      reporters,
+    };
     return answer;
   });
 
@@ -571,53 +620,36 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
     const ctx = await requireAuth(deps, req, reply);
     if (!ctx) return;
     const body = req.body && typeof req.body === "object" ? req.body : {};
-    if (body.orgId !== undefined && typeof body.orgId !== "string") return reply.code(400).send({ error: "orgId must be an organisation id" });
     const bad = checkFields(body, true);
     if (bad) return reply.code(bad.code).send({ error: bad.error });
-
-    const projectId = typeof body.projectId === "string" && body.projectId !== "" ? body.projectId : null;
-    let orgId: string;
-    if (typeof body.orgId === "string") {
-      if (!ctx.orgIds.includes(body.orgId)) return reply.code(404).send({ error: "organisation not found" });
-      orgId = body.orgId;
-    } else if (projectId) {
-      // The project's organisation, among the caller's.
-      const rows = isUuid(projectId)
-        ? await deps.dbh.db
-            .select({ orgId: projects.orgId })
-            .from(projects)
-            .where(and(eq(projects.id, projectId), inArray(projects.orgId, ctx.orgIds)))
-            .limit(1)
-        : [];
-      if (!rows[0]) return reply.code(404).send({ error: "project not found" });
-      orgId = rows[0].orgId;
-    } else {
-      orgId = ctx.orgIds[0]!;
-    }
-
-    const role = await orgRole(deps, ctx, orgId);
-    if (!canWrite(role)) return reply.code(403).send({ error: VIEWER_REFUSED });
-    if (projectId && !(await projectInOrg(deps, orgId, projectId))) return reply.code(404).send({ error: "project not found" });
+    const into = readProjects(body.projectIds, await plannerScope(deps, ctx));
+    if (!into.ok) return reply.code(into.code).send({ error: into.error });
+    const orgId = into.orgId;
 
     const area = typeof body.area === "string" ? body.area.trim() : "";
     const sheetNumber = await nextSheetNumber(deps.dbh.db, orgId, area);
-    const inserted = await deps.dbh.db
-      .insert(plannerItems)
-      .values({
-        orgId,
-        projectId,
-        area,
-        sheetNumber,
-        title: (body.title as string).trim(),
-        kind: body.kind as PlannerKind,
-        priority: isPlannerPriority(body.priority) ? body.priority : "medium",
-        status: "new",
-        reportedBy: await myName(deps, ctx),
-        reportedByUserId: ctx.userId,
-        reportedOn: todayUtc(),
-      })
-      .returning({ id: plannerItems.id });
-    const item = await loadItem(deps, ctx, inserted[0]!.id);
+    const reportedBy = await myName(deps, ctx);
+    const itemId = await deps.dbh.db.transaction(async (tx) => {
+      const inserted = await tx
+        .insert(plannerItems)
+        .values({
+          orgId,
+          area,
+          sheetNumber,
+          title: (body.title as string).trim(),
+          kind: body.kind as PlannerKind,
+          priority: isPlannerPriority(body.priority) ? body.priority : "medium",
+          status: "new",
+          reportedBy,
+          reportedByUserId: ctx.userId,
+          reportedOn: todayUtc(),
+        })
+        .returning({ id: plannerItems.id });
+      const made = inserted[0]!.id;
+      await tx.insert(plannerItemProjects).values(into.ids.map((projectId) => ({ itemId: made, projectId })));
+      return made;
+    });
+    const item = await loadItem(deps, ctx, itemId);
     return reply.code(201).send({ item });
   });
 
@@ -632,32 +664,12 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
     const ctx = await requireAuth(deps, req, reply);
     if (!ctx) return;
     const body = req.body && typeof req.body === "object" ? req.body : {};
-    if (body.orgId !== undefined && typeof body.orgId !== "string") return reply.code(400).send({ error: "orgId must be an organisation id" });
-    if (body.projectId !== undefined && body.projectId !== null && typeof body.projectId !== "string") {
-      return reply.code(400).send({ error: "projectId must be a project id" });
-    }
-    const projectId = typeof body.projectId === "string" && body.projectId !== "" ? body.projectId : null;
-
-    let orgId: string;
-    if (typeof body.orgId === "string") {
-      if (!ctx.orgIds.includes(body.orgId)) return reply.code(404).send({ error: "organisation not found" });
-      orgId = body.orgId;
-    } else if (projectId) {
-      const rows = isUuid(projectId)
-        ? await deps.dbh.db
-            .select({ orgId: projects.orgId })
-            .from(projects)
-            .where(and(eq(projects.id, projectId), inArray(projects.orgId, ctx.orgIds)))
-            .limit(1)
-        : [];
-      if (!rows[0]) return reply.code(404).send({ error: "project not found" });
-      orgId = rows[0].orgId;
-    } else {
-      orgId = ctx.orgIds[0]!;
-    }
-
-    const role = await orgRole(deps, ctx, orgId);
-    if (!isAdmin(role)) return reply.code(403).send({ error: ADMIN_ONLY });
+    const scope = await plannerScope(deps, ctx);
+    if (scope.adminOrgIds.length === 0) return reply.code(403).send({ error: ADMIN_ONLY });
+    const into = readProjects(body.projectIds, scope);
+    if (!into.ok) return reply.code(into.code).send({ error: into.error });
+    const orgId = into.orgId;
+    if (!scope.adminOrgIds.includes(orgId)) return reply.code(403).send({ error: ADMIN_ONLY });
 
     if (typeof body.area !== "string" || body.area.trim() === "") return reply.code(400).send({ error: "the area is required" });
     const area = body.area.trim();
@@ -665,7 +677,6 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
     if (!isPlannerKind(body.kind)) return reply.code(400).send({ error: "kind must be idea, bug or query" });
     const defaultKind = body.kind;
     if (typeof body.csv !== "string") return reply.code(400).send({ error: "csv must be the file's text" });
-    if (projectId && !(await projectInOrg(deps, orgId, projectId))) return reply.code(404).send({ error: "project not found" });
 
     const sheet = readSheet(parseCsv(body.csv), { defaultKind, today: todayUtc() });
     if (!sheet.ok) return reply.code(400).send({ error: sheet.error });
@@ -684,7 +695,6 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
     const itemValues = items.map((r) => ({
       id: r.id,
       orgId,
-      projectId,
       area,
       title: r.title.slice(0, MAX_TITLE),
       kind: r.kind,
@@ -712,6 +722,10 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
       for (let i = 0; i < itemValues.length; i += INSERT_CHUNK) {
         await tx.insert(plannerItems).values(itemValues.slice(i, i + INSERT_CHUNK));
       }
+      const links = itemValues.flatMap((it) => into.ids.map((projectId) => ({ itemId: it.id, projectId })));
+      for (let i = 0; i < links.length; i += INSERT_CHUNK) {
+        await tx.insert(plannerItemProjects).values(links.slice(i, i + INSERT_CHUNK));
+      }
       for (let i = 0; i < commentValues.length; i += INSERT_CHUNK) {
         await tx.insert(plannerComments).values(commentValues.slice(i, i + INSERT_CHUNK));
       }
@@ -720,10 +734,47 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
         actorUserId: ctx.userId,
         action: "planner.import",
         target: `planner:${area}`,
-        payload: { projectId, area, defaultKind, added: items.length, skipped: sheet.skipped.length, notes: notes.length },
+        payload: { projectIds: into.ids, area, defaultKind, added: items.length, skipped: sheet.skipped.length, notes: notes.length },
       });
     });
     return { added: items.length, skipped: sheet.skipped, notes, summary: sheet.summary };
+  });
+
+  /**
+   * Put the items that are in no project into one, for admins and owners: every
+   * one the list shows under "No project" with the same filters in the query.
+   */
+  app.post<{ Querystring: Record<string, unknown>; Body: Record<string, unknown> }>("/api/planner/assign", async (req, reply) => {
+    const ctx = await requireAuth(deps, req, reply);
+    if (!ctx) return;
+    const read = readListQuery(req.query && typeof req.query === "object" ? req.query : {});
+    if (!read.ok) return reply.code(400).send({ error: read.error });
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const scope = await plannerScope(deps, ctx);
+    if (scope.adminOrgIds.length === 0) return reply.code(403).send({ error: ADMIN_ONLY });
+    const into = readProjects(body.projectIds, scope);
+    if (!into.ok) return reply.code(into.code).send({ error: into.error });
+    if (!scope.adminOrgIds.includes(into.orgId)) return reply.code(403).send({ error: ADMIN_ONLY });
+    const db = deps.dbh.db;
+    const f = read.filters;
+    const conds = filterConditions(db, and(eq(plannerItems.orgId, into.orgId), inNoProject(deps))!, f);
+    if (f.area !== undefined) conds.push(eq(plannerItems.area, f.area));
+    const assigned = await db.transaction(async (tx) => {
+      const found = await tx.select({ id: plannerItems.id }).from(plannerItems).where(and(...conds));
+      const links = found.flatMap((it) => into.ids.map((projectId) => ({ itemId: it.id, projectId })));
+      for (let i = 0; i < links.length; i += INSERT_CHUNK) {
+        await tx.insert(plannerItemProjects).values(links.slice(i, i + INSERT_CHUNK)).onConflictDoNothing();
+      }
+      await tx.insert(auditLog).values({
+        orgId: into.orgId,
+        actorUserId: ctx.userId,
+        action: "planner.assign",
+        target: "planner",
+        payload: { projectIds: into.ids, items: found.length },
+      });
+      return found.length;
+    });
+    return { assigned };
   });
 
   /** Edit any item of the organisation, whoever reported it (spec "Editing another member's item"). */
@@ -745,16 +796,26 @@ export function registerPlannerRoutes(app: FastifyInstance, deps: AppDeps): void
     if (isPlannerPriority(body.priority)) set.priority = body.priority;
     if (body.area === null) set.area = "";
     else if (typeof body.area === "string") set.area = body.area.trim();
-    if (body.projectId === null || body.projectId === "") set.projectId = null;
-    else if (typeof body.projectId === "string") {
-      if (!(await projectInOrg(deps, existing.orgId, body.projectId))) return reply.code(404).send({ error: "project not found" });
-      set.projectId = body.projectId;
+    let place: { ids: string[]; seen: string[] } | null = null;
+    if (body.projectIds !== undefined) {
+      const scope = await plannerScope(deps, ctx);
+      const into = readProjects(body.projectIds, scope, existing.orgId);
+      if (!into.ok) return reply.code(into.code).send({ error: into.error });
+      place = { ids: into.ids, seen: scope.projects.map((p) => p.id) };
     }
-    if (Object.keys(set).length > 0) {
-      await deps.dbh.db
-        .update(plannerItems)
-        .set({ ...set, updatedAt: new Date() })
-        .where(and(eq(plannerItems.id, existing.id), inArray(plannerItems.orgId, ctx.orgIds)));
+    if (Object.keys(set).length > 0 || place) {
+      await deps.dbh.db.transaction(async (tx) => {
+        await tx
+          .update(plannerItems)
+          .set({ ...set, updatedAt: new Date() })
+          .where(and(eq(plannerItems.id, existing.id), inArray(plannerItems.orgId, ctx.orgIds)));
+        if (!place) return;
+        // A project the person cannot see stays on the item: they were not shown it.
+        await tx
+          .delete(plannerItemProjects)
+          .where(and(eq(plannerItemProjects.itemId, existing.id), inArray(plannerItemProjects.projectId, place.seen)));
+        await tx.insert(plannerItemProjects).values(place.ids.map((projectId) => ({ itemId: existing.id, projectId }))).onConflictDoNothing();
+      });
     }
     const item = await loadItem(deps, ctx, existing.id);
     return { item };

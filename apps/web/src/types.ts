@@ -970,8 +970,8 @@ export type PlannerStatus = "new" | "shaping" | "in_progress" | "needs_confirmat
 export interface PlannerItem {
   id: string;
   orgId: string;
-  projectId: string | null;
-  projectName: string | null;
+  /** The item's projects this person may see, by name; empty while nobody has placed it. */
+  projects: Array<{ id: string; name: string }>;
   area: string;
   title: string;
   kind: PlannerKind;
@@ -1006,9 +1006,21 @@ export interface PlannerRow extends PlannerItem {
   latestComment: { body: string; author: string; authorKind: "person" | "import" | "work"; createdAt: string } | null;
 }
 
+/** A project in the planner; `canWrite` is false for a viewer. */
+export interface PlannerProject {
+  id: string;
+  name: string;
+  orgId: string;
+  canWrite: boolean;
+}
+
 /** `GET /api/planner`: one page of rows, newest reported first, with the total and the area tabs' counts. */
 export interface PlannerListPage {
   orgs: Array<{ id: string; role: string }>;
+  /** The projects this person may see in the planner, by name. */
+  projects: PlannerProject[];
+  /** Open items in no project, for an admin to place; null for everyone else. */
+  noProject: number | null;
   rows: PlannerRow[];
   /** Items matching every filter, across all pages. */
   total: number;

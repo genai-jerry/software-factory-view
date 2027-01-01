@@ -8,9 +8,10 @@ import { EMPTY_FILTERS, anyFilter, isCalendarDate, isFiltering, plannerListPath,
 describe("planner filters in the page address", () => {
   it("reads repeated keys, the date range, the term, the area and the page", () => {
     const f = readFilters(
-      new URLSearchParams("area=Main&status=new&status=closed&kind=bug&priority=high&priority=urgent&by=Ravi%2C+K&by=Uability&from=2026-12-01&to=2026-12-31&q=+crm+&page=3"),
+      new URLSearchParams("project=p1&area=Main&status=new&status=closed&kind=bug&priority=high&priority=urgent&by=Ravi%2C+K&by=Uability&from=2026-12-01&to=2026-12-31&q=+crm+&page=3"),
     );
     expect(f).toEqual({
+      project: "p1",
       area: "Main",
       page: 3,
       status: ["new", "closed"],

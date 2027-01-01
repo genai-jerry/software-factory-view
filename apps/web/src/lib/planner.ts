@@ -1,4 +1,4 @@
-import type { PlannerItem, PlannerKind, PlannerListPage, PlannerPriority, PlannerRow, PlannerStatus } from "../types.js";
+import type { PlannerItem, PlannerKind, PlannerListPage, PlannerPriority, PlannerProject, PlannerRow, PlannerStatus } from "../types.js";
 
 /**
  * Planner words (epic #210, design "Data model"). The API sends codes; the
@@ -125,3 +125,12 @@ export function canWritePlanner(role: string | null | undefined): boolean {
 
 /** The message the add and edit forms show for an empty title, before calling the API. */
 export const TITLE_REQUIRED_MESSAGE = "The title is required.";
+
+/** Shown when an item has no project picked, before calling the API. */
+export const PROJECT_REQUIRED_MESSAGE = "Pick at least one project.";
+
+/** The project a new item goes to without asking: the one being viewed, or the only one there is. */
+export function entryProject(projects: PlannerProject[], viewing: string | null): string | null {
+  const viewed = projects.find((p) => p.id === viewing);
+  return (viewed ?? (projects.length === 1 ? projects[0] : undefined))?.id ?? null;
+}

@@ -1,4 +1,4 @@
-import { auditLog, gateAssignments, memberships, projects, repos, users } from "@console/db";
+import { auditLog, gateAssignments, memberships, projectMembers, projects, repos, users } from "@console/db";
 import { and, eq, inArray } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { requireAuth, userClient, type AppDeps } from "../context.js";
@@ -135,6 +135,59 @@ export function registerProjectRoutes(app: FastifyInstance, deps: AppDeps): void
       return { ok: results.every((r) => r.ok), results };
     },
   );
+
+  /** The people of a project: who sees it in the Planner. Owners and admins always do. */
+  app.get<{ Params: { id: string } }>("/api/projects/:id/members", async (req, reply) => {
+    const ctx = await requireAuth(deps, req, reply);
+    if (!ctx) return;
+    const project = await loadProject(deps, ctx, req.params.id);
+    if (!project) return reply.code(404).send({ error: "project not found" });
+    const people = await db
+      .select({ userId: users.id, login: users.login, name: users.name, role: memberships.role })
+      .from(memberships)
+      .innerJoin(users, eq(users.id, memberships.userId))
+      .where(eq(memberships.orgId, project.orgId))
+      .orderBy(users.login);
+    const added = new Set(
+      (await db.select({ userId: projectMembers.userId }).from(projectMembers).where(eq(projectMembers.projectId, project.id))).map((r) => r.userId),
+    );
+    return { people: people.map((p) => ({ ...p, added: added.has(p.userId), always: p.role === "owner" || p.role === "admin" })) };
+  });
+
+  /** Set the people of a project. Only people of the organisation can be added. */
+  app.post<{ Params: { id: string }; Body: { userIds?: unknown } }>("/api/projects/:id/members", async (req, reply) => {
+    const ctx = await requireAuth(deps, req, reply);
+    if (!ctx) return;
+    const project = await loadProject(deps, ctx, req.params.id);
+    if (!project) return reply.code(404).send({ error: "project not found" });
+    const found = await loadOrg(deps, ctx, project.orgId, reply, { admin: true });
+    if (!found) return;
+    const raw = req.body?.userIds;
+    if (!Array.isArray(raw) || raw.some((x) => typeof x !== "string")) return reply.code(400).send({ error: "userIds must be a list of people" });
+    const userIds = [...new Set(raw as string[])];
+    const known = new Map(
+      (
+        await db
+          .select({ id: users.id, login: users.login })
+          .from(memberships)
+          .innerJoin(users, eq(users.id, memberships.userId))
+          .where(eq(memberships.orgId, project.orgId))
+      ).map((u) => [u.id, u.login]),
+    );
+    if (userIds.some((u) => !known.has(u))) return reply.code(400).send({ error: "someone on the list is not in this organisation" });
+    await db.transaction(async (tx) => {
+      await tx.delete(projectMembers).where(eq(projectMembers.projectId, project.id));
+      if (userIds.length > 0) await tx.insert(projectMembers).values(userIds.map((userId) => ({ projectId: project.id, userId, addedBy: ctx.userId })));
+      await tx.insert(auditLog).values({
+        orgId: project.orgId,
+        actorUserId: ctx.userId,
+        action: "project.members",
+        target: project.name,
+        payload: { projectId: project.id, people: userIds.map((u) => known.get(u)) },
+      });
+    });
+    return { ok: true };
+  });
 
   app.post<{ Body: { orgId: string; name: string } }>("/api/projects", async (req, reply) => {
     const ctx = await requireAuth(deps, req, reply);
