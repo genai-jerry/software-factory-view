@@ -42,6 +42,8 @@ graph TD
 **Repo:** software-factory-view. **Depends on:** nothing.
 **Sub-issue:** #281.
 
+- [x] Done: `apps/web/src/lib/planner-wait.ts`, tests in `planner-wait.test.ts`.
+
 Add one shared web helper, beside the other Planner helpers in
 `apps/web/src/lib/`, that turns an item's status and Reported date into what
 a row shows:
