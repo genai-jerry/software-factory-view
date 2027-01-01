@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api.js";
 import { Banner } from "../components/Banner.js";
@@ -23,7 +23,7 @@ import {
 } from "../lib/planner.js";
 import { NO_PROJECT, plannerListPath, readFilters, withFilter, writeFilters, type PlannerFilters } from "../lib/planner-filters.js";
 import type { PlannerComment, PlannerItem, PlannerItemView, PlannerKind, PlannerListPage, PlannerPriority, PlannerProject, PlannerStatus } from "../types.js";
-import { PlannerGrid } from "./PlannerGrid.js";
+import { PlannerGrid, SearchBox } from "./PlannerGrid.js";
 import { StartConversation } from "./PlannerStart.js";
 
 /**
@@ -50,8 +50,8 @@ import { StartConversation } from "./PlannerStart.js";
  * and the items in no project, which they place from "No project". The server
  * decides; the page only offers what it was sent.
  *
- * Import (epic #210, task 10): admins and owners get "Import from sheet",
- * which sends one tab's CSV to the import route and shows its report.
+ * Import (epic #210, task 10): admins and owners get "Import from sheet"
+ * under the "⋯" menu, since it is mostly used once. It sends one tab's CSV to the import route and shows its report.
  * Members and viewers never see it; the server refuses them anyway (D3).
  */
 export function PlannerPage() {
@@ -108,26 +108,20 @@ export function PlannerPage() {
   // A shared address may name a project this person is not in, or one since deleted.
   const noAccess = list.isError && (list.error as ApiError).status === 404;
 
+  const showGrid = !!data && !noAccess && (projects.length > 0 || adminOrgs.length > 0);
+
   return (
     <div className="planner-page">
-      <h1>Planner</h1>
-      <p className="muted">The team's ideas, bugs and queries, by project and area.</p>
-      <div className="planner-page-actions">
-        {narrow && writable.length > 0 && (
-          <button type="button" className="primary" onClick={() => setAdding(true)}>
-            Add issue
-          </button>
-        )}
-        {adminProjects.length > 0 && (
-          <button type="button" onClick={() => setImporting(true)}>
-            Import from sheet
-          </button>
-        )}
-      </div>
-      {data && (projects.length > 1 || adminOrgs.length > 0) && (
-        <label className="planner-project-pick">
-          Project
-          <select value={filters.project ?? ""} onChange={(e) => changeFilters({ project: e.target.value || null, area: null })}>
+      {/* One row, so the issues start near the top: title, project, search, actions. */}
+      <div className="planner-head">
+        <h1>Planner</h1>
+        {data && (projects.length > 1 || adminOrgs.length > 0) && (
+          <select
+            className="planner-project-pick"
+            aria-label="Project"
+            value={filters.project ?? ""}
+            onChange={(e) => changeFilters({ project: e.target.value || null, area: null })}
+          >
             <option value="">{adminOrgs.length > 0 ? "All projects" : "All my projects"}</option>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
@@ -136,8 +130,15 @@ export function PlannerPage() {
             ))}
             {adminOrgs.length > 0 && <option value={NO_PROJECT}>No project ({data.noProject ?? 0})</option>}
           </select>
-        </label>
-      )}
+        )}
+        {showGrid && <SearchBox value={filters.q} onSearch={(q) => changeFilters({ q })} />}
+        {narrow && writable.length > 0 && (
+          <button type="button" className="primary" onClick={() => setAdding(true)}>
+            Add issue
+          </button>
+        )}
+        {adminProjects.length > 0 && <MoreActions onImport={() => setImporting(true)} />}
+      </div>
 
       {noAccess ? (
         <div className="planner-no-access" role="alert">
@@ -164,7 +165,7 @@ export function PlannerPage() {
             : "You are not in any project yet. Ask an owner or admin to add you in Settings, under the project's people."}
         </p>
       )}
-      {data && !noAccess && (projects.length > 0 || adminOrgs.length > 0) && (
+      {data && showGrid && (
         <PlannerGrid data={data} filters={filters} search={search} listKey={path} onArea={chooseArea} onPage={choosePage} onFilters={changeFilters} />
       )}
 
@@ -179,6 +180,50 @@ export function PlannerPage() {
           onAdded={() => setAdding(false)}
           onClose={() => setAdding(false)}
         />
+      )}
+    </div>
+  );
+}
+
+/** What admins rarely need, kept off the row: a "⋯" menu that closes on a choice, a click outside or Escape. */
+function MoreActions({ onImport }: { onImport: () => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: Event) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setOpen(false);
+      toggle.current?.focus();
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+  return (
+    <div className="planner-more" ref={box}>
+      <button ref={toggle} type="button" aria-label="More actions" title="More actions" aria-expanded={open} onClick={() => setOpen(!open)}>
+        ⋯
+      </button>
+      {open && (
+        <div className="planner-more-list">
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onImport();
+            }}
+          >
+            Import from sheet
+          </button>
+        </div>
       )}
     </div>
   );

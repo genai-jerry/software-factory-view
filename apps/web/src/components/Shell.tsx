@@ -31,6 +31,17 @@ export function useHalt() {
   return ctx;
 }
 
+/** The left menu, hidden or shown, as this browser last had it. */
+const NAV_KEY = "compass.nav.collapsed";
+
+function readNavCollapsed(): boolean {
+  try {
+    return localStorage.getItem(NAV_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 export { canReachSettings } from "../lib/labels.js";
 
 export function Shell({
@@ -44,7 +55,17 @@ export function Shell({
 }) {
   const [halt, setHalt] = useState<HaltState | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [navCollapsed, setNavCollapsed] = useState(readNavCollapsed);
   const [themePref, setThemePref] = useState<ThemePref>(getThemePref());
+  const toggleNav = () => {
+    const next = !navCollapsed;
+    setNavCollapsed(next);
+    try {
+      localStorage.setItem(NAV_KEY, next ? "1" : "0");
+    } catch {
+      /* the choice lasts until the page is reloaded */
+    }
+  };
   const location = useLocation();
   const showSettings = canReachSettings(me, setup);
   const focus = useFocus();
@@ -73,8 +94,25 @@ export function Shell({
       <a className="skip-link" href="#main">
         Skip to content
       </a>
-      <div className="shell">
+      <div className={navCollapsed ? "shell nav-collapsed" : "shell"}>
         <header className="topbar" role="banner">
+          <button
+            type="button"
+            className="nav-toggle"
+            aria-expanded={!navCollapsed}
+            aria-controls="side-nav"
+            aria-label={navCollapsed ? "Show menu" : "Hide menu"}
+            title={navCollapsed ? "Show menu" : "Hide menu"}
+            onClick={toggleNav}
+          >
+            <span aria-hidden="true">☰</span>
+            {/* The Decisions badge is out of sight with the menu, so its count moves here. */}
+            {navCollapsed && inboxCount > 0 && (
+              <span className="nav-badge" title={`${inboxCount} waiting on you`}>
+                {inboxCount}
+              </span>
+            )}
+          </button>
           <NavLink to="/" className="brand" end>
             <img src="/icon.svg" alt="" width={24} height={24} />
             Compass
@@ -94,7 +132,7 @@ export function Shell({
         )}
 
         <div className="shell-body">
-          <nav className="sidenav" aria-label="Primary">
+          <nav className="sidenav" id="side-nav" aria-label="Primary">
             <PrimaryLinks inboxCount={inboxCount} />
             <div className="sidenav-foot">
               <NavLink to="/token">Your token</NavLink>

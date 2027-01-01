@@ -200,42 +200,45 @@ export function PlannerGrid({
       : "Loading…";
   return (
     <>
-      <div className="planner-toolbar">
-        <SearchBox value={filters.q} onSearch={(q) => onFilters({ q })} />
-        {narrow && (
-          <button
-            type="button"
-            className={`planner-filters-button${sheetFiltering ? " planner-filter-on" : ""}`}
-            aria-haspopup="dialog"
-            aria-label={sheetFiltering ? "Filters, filtered" : undefined}
-            onClick={() => setSheetOpen(true)}
-          >
-            Filters
-          </button>
+      <div className="planner-bar">
+        {tabs.length > 0 && (
+          <div className="planner-tabs scroll-x">
+            <SegmentedTabs
+              ariaLabel="Areas"
+              items={tabs.map((t) => ({ id: t.id, label: `${t.label} · ${t.count}` }))}
+              value={chosen?.id ?? ""}
+              onChange={(id) => {
+                const t = tabs.find((x) => x.id === id);
+                if (t) onArea(t);
+              }}
+            />
+          </div>
         )}
-        {filtering && (
-          <button
-            type="button"
-            className="planner-clear-all"
-            onClick={() => onFilters({ status: [], kind: [], priority: [], by: [], from: "", to: "", q: "" })}
-          >
-            Clear all filters
-          </button>
+        {(narrow || filtering) && (
+          <div className="planner-toolbar">
+            {narrow && (
+              <button
+                type="button"
+                className={`planner-filters-button${sheetFiltering ? " planner-filter-on" : ""}`}
+                aria-haspopup="dialog"
+                aria-label={sheetFiltering ? "Filters, filtered" : undefined}
+                onClick={() => setSheetOpen(true)}
+              >
+                Filters
+              </button>
+            )}
+            {filtering && (
+              <button
+                type="button"
+                className="planner-clear-all"
+                onClick={() => onFilters({ status: [], kind: [], priority: [], by: [], from: "", to: "", q: "" })}
+              >
+                Clear all filters
+              </button>
+            )}
+          </div>
         )}
       </div>
-      {tabs.length > 0 && (
-        <div className="planner-tabs scroll-x">
-          <SegmentedTabs
-            ariaLabel="Areas"
-            items={tabs.map((t) => ({ id: t.id, label: `${t.label} · ${t.count}` }))}
-            value={chosen?.id ?? ""}
-            onChange={(id) => {
-              const t = tabs.find((x) => x.id === id);
-              if (t) onArea(t);
-            }}
-          />
-        </div>
-      )}
       <div className="planner-grid-wrap scroll-x">
         <table className="planner-grid">
           <thead>
@@ -500,12 +503,11 @@ function DateRange({ from, to, onRange }: { from: string; to: string; onRange: (
 }
 
 /**
- * The search box over the grid (design "Task 5"): what is typed reaches the
+ * The search box in the page's top row (design "Task 5"): what is typed reaches the
  * address, and so the list's `q`, 300 ms after the last key. A term changed
  * from outside (Clear all filters, the back button) replaces what is shown.
  */
-function SearchBox({ value, onSearch }: { value: string; onSearch: (q: string) => void }) {
-  const id = useId();
+export function SearchBox({ value, onSearch }: { value: string; onSearch: (q: string) => void }) {
   const [term, setTerm] = useState(value);
   const sent = useRef(value);
   // The newest callback, so a search sent after a tab change keeps that tab.
@@ -527,10 +529,15 @@ function SearchBox({ value, onSearch }: { value: string; onSearch: (q: string) =
     return () => clearTimeout(timer);
   }, [term]);
   return (
-    <div className="planner-search">
-      <label htmlFor={id}>Search issues and comments</label>
-      <input id={id} type="search" value={term} maxLength={200} onChange={(e) => setTerm(e.target.value)} />
-    </div>
+    <input
+      className="planner-search"
+      type="search"
+      aria-label="Search issues and comments"
+      placeholder="Search issues and comments"
+      value={term}
+      maxLength={200}
+      onChange={(e) => setTerm(e.target.value)}
+    />
   );
 }
 

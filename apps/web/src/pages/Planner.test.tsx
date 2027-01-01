@@ -343,7 +343,7 @@ describe("Planner page", () => {
     expect(bodyRows()).toHaveLength(3);
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Import from sheet" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "More actions" })).not.toBeInTheDocument();
   });
 
   it("says when a tab has no open items", async () => {
@@ -643,7 +643,8 @@ describe("Planner import screen", () => {
 
   async function openImport() {
     renderAt("/planner");
-    await userEvent.click(await screen.findByRole("button", { name: "Import from sheet" }));
+    await userEvent.click(await screen.findByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("button", { name: "Import from sheet" }));
     return screen.getByRole("dialog", { name: "Import from sheet" });
   }
 
@@ -660,7 +661,22 @@ describe("Planner import screen", () => {
     role = r;
     renderAt("/planner");
     await screen.findByRole("table");
-    expect(screen.queryByRole("button", { name: "Import from sheet" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "More actions" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the import behind the menu, which closes on Escape and a click outside", async () => {
+    role = "admin";
+    renderAt("/planner");
+    const more = await screen.findByRole("button", { name: "More actions" });
+    expect(screen.queryByRole("button", { name: "Import from sheet" })).toBeNull();
+    await userEvent.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: "Import from sheet" })).toBeNull();
+    expect(more).toHaveFocus();
+    await userEvent.click(more);
+    await userEvent.click(screen.getByRole("heading", { name: "Planner" }));
+    expect(screen.queryByRole("button", { name: "Import from sheet" })).toBeNull();
   });
 
   it.each(["admin", "owner"])("sends the file, project, area and kind for an %s and shows the report", async (r) => {
@@ -687,7 +703,8 @@ describe("Planner import screen", () => {
     role = "admin";
     vi.mocked(api.post).mockResolvedValue({ added: 1, skipped: [], notes: [] });
     renderAt("/planner");
-    await userEvent.click(await screen.findByRole("button", { name: "Import from sheet" }));
+    await userEvent.click(await screen.findByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("button", { name: "Import from sheet" }));
     const sheet = screen.getByRole("dialog", { name: "Import from sheet" });
     await userEvent.upload(within(sheet).getByLabelText("CSV file"), new File([sheetCsv], "Main.csv", { type: "text/csv" }));
     await userEvent.type(within(sheet).getByLabelText("Area"), "Queries");
