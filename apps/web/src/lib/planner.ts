@@ -32,6 +32,24 @@ export function itemStatusLabel(item: Pick<PlannerItem, "status" | "conversation
   return item.status === "shaping" && item.conversation?.kind === "investigate" ? "Investigating" : plannerStatusLabel(item.status);
 }
 
+/**
+ * The dot a status shows in the Planner grid (epic #279, design Task 3, D7).
+ * Shaping and Investigating share one tone: they are the one stored status.
+ */
+export type StatusTone = "new" | "shaping" | "progress" | "confirm" | "closed";
+
+const STATUS_TONE: Record<PlannerStatus, StatusTone> = {
+  new: "new",
+  shaping: "shaping",
+  in_progress: "progress",
+  needs_confirmation: "confirm",
+  closed: "closed",
+};
+
+export function statusTone(status: PlannerStatus): StatusTone {
+  return STATUS_TONE[status];
+}
+
 /** The status picker's choices for one item, worded the same way. */
 export function itemStatuses(item: Pick<PlannerItem, "conversation">): Array<{ code: PlannerStatus; label: string }> {
   return PLANNER_STATUSES.map((s) => ({ code: s.code, label: itemStatusLabel({ ...item, status: s.code }) }));

@@ -22,6 +22,7 @@ import {
   itemStatuses,
   plannerTabs,
   selectedTab,
+  statusTone,
   type PlannerTab,
 } from "../lib/planner.js";
 import { WorkCell } from "./PlannerStart.js";
@@ -761,6 +762,7 @@ function PickerCell<C extends string>({
   options,
   change,
   onSaved,
+  className,
 }: {
   row: PlannerRow;
   label: string;
@@ -768,13 +770,15 @@ function PickerCell<C extends string>({
   options: ReadonlyArray<{ code: C; label: string }>;
   change: (code: C) => CellChange;
   onSaved?: (item: PlannerItem) => void;
+  /** Added to the select's class: the Status cell's Needs confirmation fill (design D7). */
+  className?: string;
 }) {
   const save = useCellSave(row, onSaved);
   const [pending, setPending] = useState<C | null>(null);
   return (
     <>
       <select
-        className="planner-cell-select"
+        className={className ? `planner-cell-select ${className}` : "planner-cell-select"}
         aria-label={label}
         value={pending ?? value}
         disabled={save.isPending}
@@ -793,6 +797,24 @@ function PickerCell<C extends string>({
       </select>
       <CellError message={save.error ? errorText(save.error) : null} />
     </>
+  );
+}
+
+/**
+ * The status dot (epic #279, design Task 3). Hidden from screen readers: the
+ * word beside it already says the status, so colour is never the only signal.
+ */
+function StatusDot({ status }: { status: PlannerStatus }) {
+  return <span className={`planner-dot planner-dot-${statusTone(status)}`} aria-hidden="true" />;
+}
+
+/** A read-only status: the dot, then the word (viewer's wide cell and every phone cell). */
+function StatusText({ row }: { row: PlannerRow }) {
+  return (
+    <span className={`planner-status planner-status-is-${statusTone(row.status)}`}>
+      <StatusDot status={row.status} />
+      {itemStatusLabel(row)}
+    </span>
   );
 }
 
@@ -834,7 +856,9 @@ function GridRow({
         <td className="planner-priority-cell">
           <span className={`planner-priority planner-priority-${row.priority}`}>{PLANNER_PRIORITY_LABEL[row.priority]}</span>
         </td>
-        <td className="planner-status-cell">{itemStatusLabel(row)}</td>
+        <td className="planner-status-cell">
+          <StatusText row={row} />
+        </td>
       </tr>
     );
   }
@@ -874,9 +898,21 @@ function GridRow({
       </td>
       <td>
         {writer ? (
-          <PickerCell row={row} label="Status" value={row.status} options={itemStatuses(row)} change={(status) => ({ status })} onSaved={onSaved} />
+          // The dot and the fill follow the saved status, so a refused save shows the old look (D7).
+          <span className={`planner-status planner-status-picker planner-status-is-${statusTone(row.status)}`}>
+            <StatusDot status={row.status} />
+            <PickerCell
+              row={row}
+              label="Status"
+              value={row.status}
+              options={itemStatuses(row)}
+              change={(status) => ({ status })}
+              onSaved={onSaved}
+              className={row.status === "needs_confirmation" ? "planner-status-confirm" : undefined}
+            />
+          </span>
         ) : (
-          itemStatusLabel(row)
+          <StatusText row={row} />
         )}
       </td>
       <td className="planner-comments">

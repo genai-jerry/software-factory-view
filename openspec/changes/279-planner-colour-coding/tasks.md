@@ -101,7 +101,7 @@ A note for the design: the spec's New colour is the hollow dot's colour. The
 ## Task 3 — Status dot beside the status word
 
 **Repo:** software-factory-view. **Depends on:** Task 2.
-**Sub-issue:** #283.
+**Sub-issue:** #283. **Done:** implemented on `factory/283-status-dot`.
 
 Every Planner row's Status cell shows a small dot before the status word, in
 the status's token colour from Task 2:

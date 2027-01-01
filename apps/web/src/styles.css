@@ -1980,6 +1980,19 @@ a.chip-link:hover { text-decoration: underline; }
 /* The text takes the warn pair's ink: bare amber is below the contrast floor on the light theme. */
 .planner-priority-high { border-color: var(--amber); color: var(--warn-fg); }
 .planner-status-closed { opacity: 0.75; }
+/* Status dot beside the status word (epic #279, design Task 3). The dot takes its tone's
+   colour; the word keeps its own, so colour is never the only signal. */
+.planner-status { display: inline-flex; align-items: center; gap: 0.35rem; }
+.planner-dot { flex: none; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: currentColor; }
+.planner-dot-new { background: transparent; border: 1.5px solid var(--status-new); box-sizing: border-box; }
+.planner-dot-shaping { color: var(--status-shaping); }
+.planner-dot-progress { color: var(--status-progress); }
+.planner-dot-confirm { color: var(--status-confirm); }
+.planner-dot-closed { color: var(--status-closed); }
+.planner-status-is-new { color: var(--text-dim); }
+/* Needs confirmation is the only filled label: on the word for a viewer and a phone, on the picker for a member. */
+.planner-status-is-confirm:not(.planner-status-picker) { background: var(--status-confirm-bg); color: var(--status-confirm-fg); border-radius: 999px; padding: 0 0.45rem; }
+.planner-grid .planner-cell-select.planner-status-confirm { background: var(--status-confirm-bg); color: var(--status-confirm-fg); border-radius: 999px; padding-left: 0.45rem; padding-right: 0.45rem; }
 .planner-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.35rem 0.75rem; margin: 0 0 1rem; }
 .planner-fields dt { color: var(--text-dim); }
 .planner-fields dd { margin: 0; overflow-wrap: anywhere; }

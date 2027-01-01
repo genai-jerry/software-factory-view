@@ -207,3 +207,59 @@ describe("styles.css Planner colour tokens", () => {
     expect(low).toEqual([]);
   });
 });
+
+/*
+ * Epic #279, Task 3 (QA): jsdom computes no colours, so the Planner grid tests
+ * pin the dot's class and this pins what each class paints. Every status dot
+ * takes its own theme token (so the look per theme is the token test above),
+ * the New word is the contrast-checked dim text, the only fill is the Needs
+ * confirmation pair, and no status rule adds vertical padding or a height
+ * taller than one line, so rows keep their height.
+ */
+describe("styles.css Planner status dot", () => {
+  /** The declarations of the rule whose selector is exactly `selector`. */
+  function rule(selector: string): string {
+    const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const m = new RegExp(`(?:^|\\n)${esc}\\s*\\{([^}]*)\\}`).exec(css);
+    expect(m, `no rule ${selector}`).not.toBeNull();
+    return m![1]!;
+  }
+
+  it.each([
+    ["shaping", "color: var(--status-shaping)"],
+    ["progress", "color: var(--status-progress)"],
+    ["confirm", "color: var(--status-confirm)"],
+    ["closed", "color: var(--status-closed)"],
+    ["new", "border: 1.5px solid var(--status-new)"],
+  ])("paints the %s dot with its status token", (tone, decl) => {
+    expect(rule(`.planner-dot-${tone}`)).toContain(decl);
+  });
+
+  it("fills the dot with its colour, and leaves the New dot hollow", () => {
+    expect(rule(".planner-dot")).toContain("background: currentColor");
+    expect(rule(".planner-dot-new")).toContain("background: transparent");
+  });
+
+  it("writes the New word in the dim text and fills only Needs confirmation, with its pair", () => {
+    expect(rule(".planner-status-is-new")).toContain("color: var(--text-dim)");
+    for (const sel of [".planner-status-is-confirm:not(.planner-status-picker)", ".planner-grid .planner-cell-select.planner-status-confirm"]) {
+      const body = rule(sel);
+      expect(body).toContain("background: var(--status-confirm-bg)");
+      expect(body).toContain("color: var(--status-confirm-fg)");
+    }
+    const fills = [...css.matchAll(/\n([^{}\n]+)\{([^}]*)\}/g)].filter((m) => /background:\s*var\(--status-confirm-bg\)/.test(m[2]!));
+    expect(fills.map((m) => m[1]!.trim()).sort()).toEqual([".planner-grid .planner-cell-select.planner-status-confirm", ".planner-status-is-confirm:not(.planner-status-picker)"]);
+  });
+
+  it("adds no vertical padding and no height beyond one line to the Status cell", () => {
+    for (const m of css.matchAll(/\n(\.planner-(?:status|dot)[^{]*|\.planner-grid \.planner-cell-select\.planner-status-confirm)\{([^}]*)\}/g)) {
+      const body = m[2]!;
+      expect(body, m[1]).not.toMatch(/padding-(?:top|bottom):\s*[^;0]/);
+      const pad = /(?:^|[;\s])padding:\s*([^;]+);/.exec(body);
+      // Shorthand: the first value is top (and bottom when there are two or three values).
+      if (pad) expect(pad[1]!.trim().split(/\s+/)[0], m[1]).toBe("0");
+      const h = /(?:^|[;\s])height:\s*([\d.]+)rem/.exec(body);
+      if (h) expect(Number(h[1]), m[1]).toBeLessThan(1);
+    }
+  });
+});
