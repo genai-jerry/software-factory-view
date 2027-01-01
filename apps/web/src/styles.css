@@ -1912,7 +1912,7 @@ a.chip-link:hover { text-decoration: underline; }
 .planner-grid tbody tr:hover { background: var(--bg-raised); }
 .planner-grid td a { color: inherit; }
 .planner-grid .planner-no { text-align: right; width: 3.5rem; }
-.planner-grid .planner-issue { max-width: 28rem; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.planner-grid .planner-issue { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .planner-grid .planner-comments { max-width: 24rem; }
 /* Editing in place (epic #252, Task 6): the cell's control looks like the cell until it is used. */
 .planner-grid .planner-cell-button { all: unset; cursor: text; display: block; overflow: hidden; text-overflow: ellipsis; }
@@ -1992,6 +1992,16 @@ a.chip-link:hover { text-decoration: underline; }
 .planner-status-is-new { color: var(--text-dim); }
 /* Needs confirmation is the only filled label: on the word for a viewer and a phone, on the picker for a member. */
 .planner-status-is-confirm:not(.planner-status-picker) { background: var(--status-confirm-bg); color: var(--status-confirm-fg); border-radius: 999px; padding: 0 0.45rem; }
+/* Time waiting on New rows (epic #279, design Task 4). The line is an inset shadow in the
+   first cell, so it adds no width (D8); the Reported cell always keeps room for two short
+   lines, so every row is one height (D9), and gets a fixed width the Reported issue column gives up (D10). */
+.planner-wait-1 { --wait-line: var(--wait-1-line); --wait-fg: var(--wait-1-fg); }
+.planner-wait-2 { --wait-line: var(--wait-2-line); --wait-fg: var(--wait-2-fg); }
+.planner-wait-3 { --wait-line: var(--wait-3-line); --wait-fg: var(--wait-3-fg); }
+.planner-grid tr.planner-wait > td:first-child { box-shadow: inset 3px 0 0 var(--wait-line, transparent); }
+.planner-grid .planner-date { width: 8rem; line-height: 1.15; }
+.planner-date-on, .planner-wait-text { display: block; }
+.planner-wait-text { font-size: 0.72rem; min-height: 1.15em; color: var(--wait-fg); }
 .planner-grid .planner-cell-select.planner-status-confirm { background: var(--status-confirm-bg); color: var(--status-confirm-fg); border-radius: 999px; padding-left: 0.45rem; padding-right: 0.45rem; }
 .planner-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.35rem 0.75rem; margin: 0 0 1rem; }
 .planner-fields dt { color: var(--text-dim); }

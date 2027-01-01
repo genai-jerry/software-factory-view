@@ -263,3 +263,33 @@ describe("styles.css Planner status dot", () => {
     }
   });
 });
+
+describe("styles.css Planner time waiting", () => {
+  /** The declarations of the rule whose selector is exactly `selector`. */
+  function rule(selector: string): string {
+    const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const m = new RegExp(`(?:^|\\n)${esc}\\s*\\{([^}]*)\\}`).exec(css);
+    expect(m, `no rule ${selector}`).not.toBeNull();
+    return m![1]!;
+  }
+
+  it.each([1, 2, 3])("gives band %i its own line and text tokens", (band) => {
+    const body = rule(`.planner-wait-${band}`);
+    expect(body).toContain(`--wait-line: var(--wait-${band}-line)`);
+    expect(body).toContain(`--wait-fg: var(--wait-${band}-fg)`);
+  });
+
+  it("draws the 3px line as an inset shadow in the first cell, so the row gets no wider (D8)", () => {
+    const body = rule(".planner-grid tr.planner-wait > td:first-child");
+    expect(body).toContain("box-shadow: inset 3px 0 0 var(--wait-line, transparent)");
+    expect(body).not.toMatch(/border/);
+  });
+
+  it("sets the words small in the band's colour, and the Reported column takes the width the title gives up (D9, D10)", () => {
+    const text = rule(".planner-wait-text");
+    expect(text).toContain("font-size: 0.72rem");
+    expect(text).toContain("color: var(--wait-fg)");
+    expect(rule(".planner-grid .planner-date")).toContain("width: 8rem");
+    expect(rule(".planner-grid .planner-issue")).toContain("max-width: 26rem");
+  });
+});

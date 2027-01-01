@@ -5,6 +5,7 @@ import { api, ApiError } from "../api.js";
 import { Banner } from "../components/Banner.js";
 import { Sheet } from "../components/Sheet.js";
 import { isOrgAdminRole } from "../lib/labels.js";
+import { localToday, timeWaiting } from "../lib/planner-wait.js";
 import { useIsBelowDesktop } from "../lib/screens.js";
 import {
   PLANNER_KINDS,
@@ -563,6 +564,8 @@ function PlannerItemSheet({ id, areas, projects, onClose }: { id: string; areas:
 }
 
 function ItemDetails({ item }: { item: PlannerItem }) {
+  // The time waiting shows under Reported on every screen size (epic #279, design Task 4).
+  const wait = timeWaiting(item, localToday());
   return (
     <dl className="planner-fields">
       <dt>Kind</dt>
@@ -578,7 +581,10 @@ function ItemDetails({ item }: { item: PlannerItem }) {
       <dt>Reported by</dt>
       <dd>{item.reportedBy}</dd>
       <dt>Reported</dt>
-      <dd>{formatReportedOn(item.reportedOn)}</dd>
+      <dd>
+        {formatReportedOn(item.reportedOn)}
+        {wait && <span className={`planner-wait-text planner-wait-${wait.band}`}>{wait.text}</span>}
+      </dd>
       {item.sheetNumber && (
         <>
           <dt>Sheet number</dt>

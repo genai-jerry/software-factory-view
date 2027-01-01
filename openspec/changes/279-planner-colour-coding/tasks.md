@@ -136,7 +136,7 @@ the same*, *Status stays in view on a laptop*, *Grid behaviour is unchanged*,
 ## Task 4 — Waiting line and text on New rows
 
 **Repo:** software-factory-view. **Depends on:** Task 1, Task 2.
-**Sub-issue:** #284.
+**Sub-issue:** #284. **Done:** implemented on `factory/284-waiting-line`.
 
 A Planner row whose status is New and has waited 7 days or more, by the Task
 1 helper, shows the wait two ways, in the band's token colours from Task 2:
