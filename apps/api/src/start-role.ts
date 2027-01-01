@@ -18,6 +18,46 @@ export const ROLE_FOR_STATE: Record<string, string> = {
 };
 
 /**
+ * The fast lane keeps one label from start to finish, so its state never says
+ * a run is missing. It may be started by hand only after its last run failed.
+ */
+export const FAST_TRACK_STATE = "factory:fast-track";
+
+/** How often the orchestrator restarts a failed role by itself (its reconcile.MAX_RETRIES). */
+const FACTORY_RETRIES = 2;
+/** Endings that are not the role's fault: the orchestrator restarts these without counting them. */
+const NOT_COUNTED = /^(Interrupted:|Claude usage limit reached|Could not get a Claude credential)/;
+
+export interface FailedRun {
+  runId: string | null;
+  outOfTime: boolean;
+  finishedAt: string;
+  /** The factory starts it again by itself. */
+  retrying: boolean;
+}
+
+/** The newest run, when it ended without doing its job: it failed or ran out of time. */
+export function lastFailedRun(runs: unknown[]): FailedRun | null {
+  const list = runs
+    .filter((r): r is Record<string, unknown> => Boolean(r) && typeof r === "object")
+    .sort((a, b) => String(b.started_at ?? "").localeCompare(String(a.started_at ?? "")));
+  const failed = (r: Record<string, unknown>) => r.outcome === "error" || r.outcome === "timeout";
+  const newest = list[0];
+  if (!newest || typeof newest.finished_at !== "string" || !failed(newest)) return null;
+  let count = 0;
+  for (const r of list) {
+    if (r.role !== newest.role || r.outcome === "success") break;
+    if (failed(r) && !NOT_COUNTED.test(String(r.error ?? ""))) count++;
+  }
+  return {
+    runId: typeof newest.id === "string" ? newest.id : null,
+    outOfTime: newest.outcome === "timeout",
+    finishedAt: newest.finished_at,
+    retrying: count <= FACTORY_RETRIES,
+  };
+}
+
+/**
  * Start one factory role on an issue through the orchestrator, the way the
  * profiler is started from onboarding: a fresh installation token so the role
  * can write as the App. No Claude credential rides along: the orchestrator

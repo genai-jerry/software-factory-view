@@ -161,6 +161,21 @@ export function TokenWaitBanner({ workId }: { workId: string }) {
     queryFn: () => api.get<{ waiting: TokenWait | null }>(`/api/epics/${workId}/token-wait`),
     refetchInterval: 60_000,
   });
+  const qc = useQueryClient();
+  const own = useMutation({
+    mutationFn: () => api.post<{ resumed: number; needsToken: boolean }>(`/api/epics/${workId}/own`),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["token-wait", workId] });
+      void qc.invalidateQueries({ queryKey: ["my-token-waits"] });
+    },
+  });
+  if (own.data && !own.data.needsToken) {
+    return (
+      <div className="banner success token-wait" role="status">
+        This work is yours. {own.data.resumed > 0 ? "It is starting on your subscription." : "The factory starts it on your subscription within half an hour."}
+      </div>
+    );
+  }
   const w = wait.data?.waiting;
   if (!w) return null;
   return (
@@ -171,7 +186,13 @@ export function TokenWaitBanner({ workId }: { workId: string }) {
       ) : w.owner ? (
         "The factory starts it as soon as they do."
       ) : (
-        "Open it again from Compass (Add work or Shape) so someone owns it."
+        <>
+          The factory runs work on its owner's Claude subscription.{" "}
+          <button type="button" className="link" disabled={own.isPending} onClick={() => own.mutate()}>
+            {own.isPending ? "Taking it on…" : "Make it mine"}
+          </button>
+          {own.isError && <> {(own.error as Error).message}</>}
+        </>
       )}
     </div>
   );

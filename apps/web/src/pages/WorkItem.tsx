@@ -130,6 +130,52 @@ function sinceText(ms: number): string {
   return `${d} day${d === 1 ? "" : "s"}`;
 }
 
+/** The item's last run, when it failed (GET /api/epics/:id/failed-run). */
+interface FailedRun {
+  runId: string | null;
+  outOfTime: boolean;
+  finishedAt: string;
+  retrying: boolean;
+  pullUrl: string | null;
+}
+
+function RunStarted() {
+  return (
+    <div className="banner success" role="status">
+      Started. The factory is on it; this page updates as it runs.
+    </div>
+  );
+}
+
+/** The last run failed and nothing runs now: how it ended, what happens next, and a way to go again at once. */
+function RunFailed({ failed, start }: { failed: FailedRun; start: { mutate: () => void; isPending: boolean; isError: boolean; error: unknown } }) {
+  const ago = sinceText(Date.now() - new Date(failed.finishedAt).getTime());
+  return (
+    <div className="banner warn" role="status">
+      The last run {failed.outOfTime ? "ran out of time" : "failed"} {ago} ago.{" "}
+      {failed.pullUrl ? (
+        <>
+          It had already opened a <a href={failed.pullUrl} target="_blank" rel="noreferrer">pull request</a>: review that.
+        </>
+      ) : (
+        <>
+          {failed.retrying ? "The factory tries again by itself." : "The factory has stopped trying by itself."}{" "}
+          <button type="button" className="link" disabled={start.isPending} onClick={() => start.mutate()}>
+            {start.isPending ? "Starting…" : "Try again now"}
+          </button>
+        </>
+      )}
+      {failed.runId && (
+        <>
+          {" "}
+          <Link to={`/runs/${failed.runId}`}>See the run</Link>
+        </>
+      )}
+      {start.isError && <> {(start.error as ApiError).message}</>}
+    </div>
+  );
+}
+
 /**
  * The item waits on the factory, nothing is running on it, and it has been
  * that way for a while: say so, and offer to start the role by hand. This is
@@ -147,19 +193,24 @@ function FactoryQuiet({ data }: { data: EpicWorkspace }) {
     },
   });
   const state = data.epic.state ?? "";
-  if (!data.epic.open || !FACTORY_ACTS.has(state) || data.epic.running) return null;
+  const idle = data.epic.open && !data.epic.running;
+  const failedRun = useQuery({
+    queryKey: ["failed-run", data.epic.id],
+    queryFn: () => api.get<{ failed: FailedRun | null }>(`/api/epics/${data.epic.id}/failed-run`),
+    enabled: idle && (FACTORY_ACTS.has(state) || state === "factory:fast-track"),
+    refetchInterval: 60_000,
+  });
+  if (!idle) return null;
+  const failed = failedRun.data?.failed;
+  if (failed && !started) return <RunFailed failed={failed} start={start} />;
+  if (started && state === "factory:fast-track") return <RunStarted />;
+  if (!FACTORY_ACTS.has(state)) return null;
   // At design-approved the Dispatcher's output is on the tasks, so "nothing
   // started" means no task has moved at all.
   if (state === "factory:design-approved" && data.rollup.ready + data.rollup.inFlight + data.rollup.done > 0) return null;
   const since = data.epic.inStateSince ? Date.now() - new Date(data.epic.inStateSince).getTime() : 0;
   if (!started && since < QUIET_AFTER_MS) return null;
-  if (started) {
-    return (
-      <div className="banner success" role="status">
-        Started. The factory is on it; this page updates as it runs.
-      </div>
-    );
-  }
+  if (started) return <RunStarted />;
   return (
     <div className="banner warn" role="status">
       Nothing has started on this in {sinceText(since)}. The factory should have picked it up by itself.{" "}

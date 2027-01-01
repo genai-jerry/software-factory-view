@@ -74,6 +74,15 @@ describe("the prompts to add a token", () => {
     expect(api.get).toHaveBeenCalledWith("/api/epics/e1/token-wait");
   });
 
+  it("lets me take on work nobody owns", async () => {
+    vi.mocked(api.get).mockResolvedValue({ waiting: { message: "This work has no owner in Compass", owner: null, you: false } });
+    vi.mocked(api.post).mockResolvedValue({ resumed: 1, needsToken: false });
+    wrap(<TokenWaitBanner workId="e1" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Make it mine" }));
+    expect(api.post).toHaveBeenCalledWith("/api/epics/e1/own");
+    expect(await screen.findByText(/This work is yours\. It is starting on your subscription\./)).toBeTruthy();
+  });
+
   it("puts my waiting work in Decisions by name", async () => {
     vi.mocked(api.get).mockResolvedValue({ waits: [{ id: "w1", repo: "acme/app", title: "Calls follow the clinic's hours", workId: "e1", since: "2026-12-10T09:00:00Z" }] });
     wrap(<TokenWaitCards />);

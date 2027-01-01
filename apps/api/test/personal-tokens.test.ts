@@ -335,6 +335,66 @@ describe("saving a token resumes the owner's waiting work", () => {
   });
 });
 
+describe("taking on work nobody owns", () => {
+  const owner = async (repo: string, n: number) => {
+    const got = await resolveWorkOwner(deps, repo, n, { live: null });
+    return got.kind === "owner" ? got.owner.login : got.kind;
+  };
+  const idOf = async (n: number) => (await deps.dbh.db.select().from(issues).where(eq(issues.number, n)))[0]!.id;
+  const claim = async (n: number, who: "alice" | "bob") => app.inject({ method: "POST", url: `/api/epics/${await idOf(n)}/own`, headers: as(who) });
+  const audit = (userId: string, action: string, at: string, target = "acme/coord#20") =>
+    deps.dbh.db.insert(auditLog).values({ orgId: id.org!, actorUserId: userId, action, target, at: new Date(at), payload: { via: "github" } });
+
+  it("makes it mine and starts the run that waited", async () => {
+    await savePersonalToken(deps, id.alice!, "sk-ant-oat01-alice");
+    await credential("repo=acme/coord&issue=20");
+    const dispatched: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith(`${ORCH}/runs?`)) return Response.json([{ id: "r1", role: "fasttrack", outcome: "needs-token", started_at: "2026-12-30T10:00:00Z" }]);
+      if (String(url) === `${ORCH}/dispatch`) {
+        dispatched.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return Response.json({ queued: true, dispatch_id: "d1" }, { status: 202 });
+      }
+      return new Response("{}", { status: 404 });
+    });
+    const res = await claim(20, "alice");
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ resumed: 1, needsToken: false });
+    expect(dispatched).toHaveLength(1);
+    expect(dispatched[0]).toMatchObject({ role: "fasttrack", issue: 20 });
+    expect(await owner("acme/coord", 20)).toBe("alice");
+    expect((await credential("repo=acme/coord&issue=20")).json().user.login).toBe("alice");
+  });
+
+  it("waits for my token when I have none", async () => {
+    await credential("repo=acme/coord&issue=20");
+    expect((await claim(20, "bob")).json()).toEqual({ resumed: 0, needsToken: true });
+    const banner = await app.inject({ method: "GET", url: `/api/epics/${await idOf(20)}/token-wait`, headers: as("bob") });
+    expect(banner.json().waiting).toMatchObject({ you: true, message: "Waiting for you to add your subscription token" });
+  });
+
+  it("never takes work from its owner, and a viewer cannot take any", async () => {
+    const taken = await claim(5, "alice");
+    expect(taken.statusCode).toBe(409);
+    expect(taken.json().error).toBe("bob already owns this work");
+    await claim(20, "alice");
+    expect((await claim(20, "bob")).statusCode).toBe(409);
+    await deps.dbh.db.update(memberships).set({ role: "viewer" }).where(eq(memberships.userId, id.bob!));
+    expect((await claim(21, "bob")).statusCode).toBe(403);
+  });
+
+  it("follows who assigned themselves on GitHub, until they come off it", async () => {
+    await audit(id.alice!, "work.own", "2026-12-30T10:00:00Z");
+    expect(await owner("acme/coord", 20)).toBe("alice");
+    await audit(id.bob!, "work.own", "2026-12-30T11:00:00Z");
+    expect(await owner("acme/coord", 20)).toBe("bob");
+    await audit(id.bob!, "work.disown", "2026-12-30T12:00:00Z");
+    expect(await owner("acme/coord", 20)).toBe("alice");
+    await audit(id.alice!, "work.own", "2026-12-30T10:00:00Z", "acme/coord#5"); // Bob opened this one
+    expect(await owner("acme/coord", 5)).toBe("bob");
+  });
+});
+
 describe("migration of the org's token", () => {
   it("copies it to the person who stored it, when they have none, and leaves the org row", async () => {
     const d = deps.dbh.db;
