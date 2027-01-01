@@ -12,6 +12,7 @@ vi.mock("../api.js", async (importOriginal) => ({
 const { api, ApiError } = await import("../api.js");
 const { PlannerPage } = await import("./Planner.js");
 const { commentCellText, formatReportedOn, plannerTabs, selectedTab } = await import("../lib/planner.js");
+const { localToday } = await import("../lib/planner-wait.js");
 
 /**
  * Planner page as a grid (epic #252, Task 4). Pinned: one table in the sheet's
@@ -96,12 +97,16 @@ function grid(): HTMLElement {
   return screen.getByRole("table");
 }
 
-/** The visible text of a cell: a picker shows its chosen option (Task 6), an error under it is left out. */
+/**
+ * The visible text of a cell: a picker shows its chosen option (Task 6), an error under it is left out.
+ * The time waiting (epic #279, Task 4) is left out too: the fixtures' fixed dates age against the real
+ * clock, and the "Planner grid — time waiting" tests pin those words with dates counted from today.
+ */
 function cellText(c: HTMLElement): string {
   const select = c.querySelector("select");
   if (select) return select.selectedOptions[0]?.textContent ?? "";
   const clone = c.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll("[role=alert]").forEach((e) => e.remove());
+  clone.querySelectorAll("[role=alert], .planner-wait-text, .sr-only").forEach((e) => e.remove());
   return clone.textContent ?? "";
 }
 
@@ -1546,6 +1551,153 @@ describe("Planner grid — status dot", () => {
         expect(cellText(cell)).toBe(word);
       }
       expect(grid().querySelectorAll(".planner-status-is-confirm")).toHaveLength(1);
+    });
+  });
+});
+
+/**
+ * Time waiting on New rows (epic #279, Task 4; design D8–D11). Dates are counted
+ * back from the viewer's own date today, so the bands do not drift as time passes.
+ */
+describe("Planner grid — time waiting", () => {
+  /** The date `n` calendar days before the viewer's today, YYYY-MM-DD. */
+  function daysAgo(n: number): string {
+    const [y, m, d] = localToday().split("-").map(Number) as [number, number, number];
+    return new Date(Date.UTC(y, m - 1, d - n)).toISOString().slice(0, 10);
+  }
+
+  function reportedCell(title: string): HTMLElement {
+    return within(rowOf(title)).getAllByRole("cell")[5]!;
+  }
+
+  function waitText(title: string): string {
+    return reportedCell(title).querySelector(".planner-wait-text")?.textContent ?? "";
+  }
+
+  const boundaries: Array<[number, string | null, string]> = [
+    [6, null, ""],
+    [7, "1", "1 week waiting"],
+    [29, "1", "4 weeks waiting"],
+    [30, "2", "4 weeks waiting"],
+    [89, "2", "12 weeks waiting"],
+    [90, "3", "3 months waiting"],
+  ];
+
+  it("shows the band's line and words on a New row from 7 days, under the Reported date", async () => {
+    const rows = boundaries.map(([n]) => row({ id: `w${n}`, title: `Waited ${n} days`, status: "new", reportedOn: daysAgo(n) }));
+    serveList({ rows, total: rows.length });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    for (const [n, band, text] of boundaries) {
+      const r = rowOf(`Waited ${n} days`);
+      if (band) {
+        expect(r).toHaveAttribute("data-wait-band", band);
+        expect(r).toHaveClass("planner-wait", `planner-wait-${band}`);
+      } else {
+        expect(r).not.toHaveAttribute("data-wait-band");
+        expect(r).not.toHaveClass("planner-wait");
+      }
+      expect(waitText(`Waited ${n} days`)).toBe(text);
+      // The date stays on its own line above the words, in the same cell.
+      expect(reportedCell(`Waited ${n} days`).querySelector(".planner-date-on")).toHaveTextContent(formatReportedOn(daysAgo(n)));
+    }
+  });
+
+  it("never shows a wait on a row in any other status, however old", async () => {
+    const others = [
+      row({ id: "o1", title: "Old shaping", status: "shaping", conversation: { id: "c1", kind: "shape" } as PlannerRow["conversation"] }),
+      row({ id: "o2", title: "Old investigating", status: "shaping", conversation: { id: "c2", kind: "investigate" } as PlannerRow["conversation"] }),
+      row({ id: "o3", title: "Old in progress", status: "in_progress" }),
+      row({ id: "o4", title: "Old needs confirmation", status: "needs_confirmation" }),
+      row({ id: "o5", title: "Old closed", status: "closed" }),
+    ].map((r) => ({ ...r, reportedOn: daysAgo(120) }));
+    serveList({ rows: others, total: others.length });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    for (const r of others) {
+      expect(rowOf(r.title)).not.toHaveAttribute("data-wait-band");
+      // The empty line is still there, so every row has one shape (D9).
+      expect(reportedCell(r.title).querySelector(".planner-wait-text")).not.toBeNull();
+      expect(waitText(r.title)).toBe("");
+    }
+    expect(grid().querySelectorAll(".planner-wait")).toHaveLength(0);
+  });
+
+  it("takes the wait away when a member moves a New row on, and brings it back on New", async () => {
+    const waiting = { ...open, reportedOn: daysAgo(40) };
+    serveList({ rows: [row(waiting)], total: 1 });
+    vi.mocked(api.post).mockResolvedValueOnce({ item: { ...waiting, status: "in_progress" } }).mockResolvedValueOnce({ item: { ...waiting, status: "new" } });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    const title = waiting.title;
+    expect(rowOf(title)).toHaveAttribute("data-wait-band", "2");
+    expect(waitText(title)).toBe("5 weeks waiting");
+    const status = () => within(within(rowOf(title)).getAllByRole("cell")[7]!).getByRole("combobox", { name: "Status" });
+    await userEvent.selectOptions(status(), "in_progress");
+    await waitFor(() => expect(rowOf(title)).not.toHaveAttribute("data-wait-band"));
+    expect(waitText(title)).toBe("");
+    await userEvent.selectOptions(status(), "new");
+    await waitFor(() => expect(rowOf(title)).toHaveAttribute("data-wait-band", "2"));
+    expect(waitText(title)).toBe("5 weeks waiting");
+  });
+
+  it("shows the words under Reported in the side panel", async () => {
+    const waiting = { ...open, reportedOn: daysAgo(20) };
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname === "/api/planner") return { ...listFor([], role), rows: [row(waiting)], total: 1 };
+      if (url.pathname === "/api/planner/i1") return { item: waiting, comments: [], role };
+      return { targets: [] };
+    });
+    renderAt("/planner/i1");
+    const sheet = await screen.findByRole("dialog", { name: waiting.title });
+    const reported = within(sheet).getByText("Reported", { selector: "dt" }).nextElementSibling as HTMLElement;
+    const words = reported.querySelector(".planner-wait-text");
+    expect(words).toHaveTextContent("2 weeks waiting");
+    expect(words).toHaveClass("planner-wait-1");
+    expect(reported).toHaveTextContent(formatReportedOn(daysAgo(20)));
+  });
+
+  it("shows nothing under Reported in the side panel for an item not waiting", async () => {
+    const fresh = { ...open, reportedOn: daysAgo(3) };
+    vi.mocked(api.get).mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://x");
+      if (url.pathname === "/api/planner") return { ...listFor([], role), rows: [row(fresh)], total: 1 };
+      if (url.pathname === "/api/planner/i1") return { item: fresh, comments: [], role };
+      return { targets: [] };
+    });
+    renderAt("/planner/i1");
+    const sheet = await screen.findByRole("dialog", { name: fresh.title });
+    const reported = within(sheet).getByText("Reported", { selector: "dt" }).nextElementSibling as HTMLElement;
+    expect(reported.querySelector(".planner-wait-text")).toBeNull();
+  });
+
+  describe("under 1024px", () => {
+    let original: typeof window.matchMedia;
+    beforeEach(() => {
+      original = window.matchMedia;
+      window.matchMedia = vi.fn((q: string) => ({
+        matches: /max-width: (\d+)px/.test(q) ? 360 <= Number(/max-width: (\d+)px/.exec(q)![1]) : false,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      })) as unknown as typeof window.matchMedia;
+    });
+    afterEach(() => {
+      window.matchMedia = original;
+    });
+
+    it("draws the line on a phone row and says the wait to a screen reader", async () => {
+      const rows = [row({ id: "p20", title: "Waited twenty days", status: "new", reportedOn: daysAgo(20) }), row({ id: "p3", title: "Waited three days", status: "new", reportedOn: daysAgo(3) })];
+      serveList({ rows, total: rows.length });
+      renderAt("/planner");
+      await screen.findByRole("table");
+      const waiting = rowOf("Waited twenty days");
+      expect(waiting).toHaveAttribute("data-wait-band", "1");
+      expect(waiting.querySelector(".planner-issue .sr-only")).toHaveTextContent("2 weeks waiting");
+      expect(within(waiting).getByRole("link")).toHaveAccessibleName("Waited twenty days, 2 weeks waiting");
+      const fresh = rowOf("Waited three days");
+      expect(fresh).not.toHaveAttribute("data-wait-band");
+      expect(fresh.querySelector(".sr-only")).toBeNull();
     });
   });
 });

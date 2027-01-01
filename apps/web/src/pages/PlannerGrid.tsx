@@ -5,6 +5,7 @@ import { api, ApiError } from "../api.js";
 import { Pager } from "../components/Pager.js";
 import { SegmentedTabs } from "../components/SegmentedTabs.js";
 import { Sheet } from "../components/Sheet.js";
+import { localToday, timeWaiting } from "../lib/planner-wait.js";
 import { useIsBelowDesktop } from "../lib/screens.js";
 import {
   PLANNER_KINDS,
@@ -172,11 +173,14 @@ export function PlannerGrid({
     const merge = (rows: PlannerRow[]) => rows.map((r) => (r.id === saved.id ? { ...r, ...saved, commentLines: r.commentLines, latestComment: r.latestComment } : r));
     setPinned((p) => ({ ...p, top: merge(p.top), bottom: merge(p.bottom) }));
   }
+  // The viewer's date today, read once per render so every row agrees on it (epic #279, design Task 4).
+  const today = localToday();
   const rowOf = (row: PlannerRow, pinnedRow: boolean) => (
     <GridRow
       key={row.id}
       row={row}
       search={search}
+      today={today}
       writer={canWritePlanner(roleOf(row.orgId))}
       narrow={narrow}
       pinned={pinnedRow}
@@ -821,6 +825,7 @@ function StatusText({ row }: { row: PlannerRow }) {
 function GridRow({
   row,
   search,
+  today,
   writer,
   narrow = false,
   pinned = false,
@@ -828,6 +833,8 @@ function GridRow({
 }: {
   row: PlannerRow;
   search: string;
+  /** The viewer's date today, YYYY-MM-DD; the time waiting counts to it (design D1, D2). */
+  today: string;
   writer: boolean;
   /** Under 1024px: four plain cells, and a tap on the row opens the panel (D10). */
   narrow?: boolean;
@@ -838,11 +845,16 @@ function GridRow({
   const to = `/planner/${row.id}${search}`;
   const navigate = useNavigate();
   const comment = commentCellText(row);
-  const rowClass = `planner-status-${row.status}${pinned ? " planner-row-new" : ""}`;
+  // A New row that has waited 7 days or more carries its band: the left line
+  // in the first cell (D8), and the words under the Reported date (D9).
+  const wait = timeWaiting(row, today);
+  const rowClass = `planner-status-${row.status}${pinned ? " planner-row-new" : ""}${wait ? ` planner-wait planner-wait-${wait.band}` : ""}`;
+  const band = wait ? String(wait.band) : undefined;
   if (narrow) {
     return (
       <tr
         className={`${rowClass} planner-row-tap`}
+        data-wait-band={band}
         onClick={(e) => {
           // The title is a link for the keyboard; a tap on it navigates once, through the link.
           if (e.target instanceof Element && e.target.closest("a")) return;
@@ -851,7 +863,11 @@ function GridRow({
       >
         <td className="planner-no">{row.sheetNumber}</td>
         <td className="planner-issue">
-          <Link to={to}>{row.title}</Link>
+          <Link to={to}>
+            {row.title}
+            {/* No Reported column on a phone, so the words reach a screen reader here (D11). */}
+            {wait && <span className="sr-only">, {wait.text}</span>}
+          </Link>
         </td>
         <td className="planner-priority-cell">
           <span className={`planner-priority planner-priority-${row.priority}`}>{PLANNER_PRIORITY_LABEL[row.priority]}</span>
@@ -863,7 +879,7 @@ function GridRow({
     );
   }
   return (
-    <tr className={rowClass}>
+    <tr className={rowClass} data-wait-band={band}>
       <td className="planner-no">
         {row.sheetNumber ? (
           <Link to={to} aria-label={`Open number ${row.sheetNumber}`}>
@@ -888,7 +904,11 @@ function GridRow({
         )}
       </td>
       <td>{row.reportedBy}</td>
-      <td className="planner-date">{formatReportedOn(row.reportedOn)}</td>
+      <td className="planner-date">
+        <span className="planner-date-on">{formatReportedOn(row.reportedOn)}</span>
+        {/* Always there, empty when there is no wait, so every row has one shape (D9). */}
+        <span className="planner-wait-text">{wait?.text ?? ""}</span>
+      </td>
       <td>
         {writer ? (
           <PickerCell row={row} label="Priority" value={row.priority} options={PLANNER_PRIORITIES} change={(priority) => ({ priority })} onSaved={onSaved} />
