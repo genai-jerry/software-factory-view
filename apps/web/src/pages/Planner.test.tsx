@@ -1431,3 +1431,121 @@ describe("Planner page — projects", () => {
     expect(await screen.findByRole("table")).toBeInTheDocument();
   });
 });
+
+/**
+ * The status dot (epic #279, Task 3; design "Task 3", D7). Pinned: every row's
+ * Status cell has the dot of its status and the word beside it, in the wide and
+ * the phone grid; Investigating takes the Shaping dot; only Needs confirmation
+ * is a filled label; a member's pick saves through the status route and the
+ * dot follows the saved status, so a refused save keeps the old dot.
+ */
+describe("Planner grid — status dot", () => {
+  const inEvery: PlannerRow[] = [
+    row({ id: "s1", title: "A new one", status: "new" }),
+    row({ id: "s2", title: "Being shaped", status: "shaping", conversation: { id: "c1", kind: "shape" } as PlannerRow["conversation"] }),
+    row({ id: "s3", title: "Being investigated", status: "shaping", conversation: { id: "c2", kind: "investigate" } as PlannerRow["conversation"] }),
+    row({ id: "s4", title: "Under way", status: "in_progress" }),
+    row({ id: "s5", title: "Waiting for a yes", status: "needs_confirmation" }),
+    row({ id: "s6", title: "All done", status: "closed" }),
+  ];
+  const expected: Array<[string, string, string]> = [
+    ["A new one", "new", "New"],
+    ["Being shaped", "shaping", "Shaping"],
+    ["Being investigated", "shaping", "Investigating"],
+    ["Under way", "progress", "In progress"],
+    ["Waiting for a yes", "confirm", "Needs confirmation"],
+    ["All done", "closed", "Closed"],
+  ];
+
+  function statusCell(title: string, index: number): HTMLElement {
+    return within(rowOf(title)).getAllByRole("cell")[index]!;
+  }
+
+  it("shows each status's dot and word for a viewer, and fills only Needs confirmation", async () => {
+    role = "viewer";
+    serveList({ orgs: [{ id: "o1", role: "viewer" }], rows: inEvery, total: inEvery.length });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    for (const [title, tone, word] of expected) {
+      const cell = statusCell(title, 7);
+      expect(cell.querySelectorAll(".planner-dot")).toHaveLength(1);
+      expect(cell.querySelector(`.planner-dot-${tone}`)).not.toBeNull();
+      expect(cell.querySelector(".planner-dot")).toHaveAttribute("aria-hidden", "true");
+      expect(cellText(cell)).toBe(word);
+    }
+    const filled = grid().querySelectorAll(".planner-status-is-confirm, .planner-status-confirm");
+    expect(filled).toHaveLength(1);
+    expect(within(rowOf("Waiting for a yes")).getAllByRole("cell")[7]!.contains(filled[0]!)).toBe(true);
+    // The closed row keeps its dimmed row class.
+    expect(rowOf("All done")).toHaveClass("planner-status-closed");
+  });
+
+  it("puts the dot before a member's picker, and the fill on the picker for Needs confirmation only", async () => {
+    serveList({ rows: inEvery, total: inEvery.length });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    for (const [title, tone, word] of expected) {
+      const cell = statusCell(title, 7);
+      const dot = cell.querySelector(".planner-dot")!;
+      expect(dot).toHaveClass(`planner-dot-${tone}`);
+      const picker = within(cell).getByRole("combobox", { name: "Status" });
+      expect(dot.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(cellText(cell)).toBe(word);
+      expect(picker.classList.contains("planner-status-confirm")).toBe(tone === "confirm");
+    }
+  });
+
+  it("saves a status picked in the cell and moves the dot and the fill with it", async () => {
+    vi.mocked(api.post).mockResolvedValue({ item: { ...open, status: "needs_confirmation" } });
+    renderAt("/planner");
+    await screen.findByRole("table");
+    const cell = () => within(rowOf("Not Interested prospect being called")).getAllByRole("cell")[7]!;
+    expect(cell().querySelector(".planner-dot-new")).not.toBeNull();
+    await userEvent.selectOptions(within(cell()).getByRole("combobox", { name: "Status" }), "needs_confirmation");
+    expect(api.post).toHaveBeenCalledWith("/api/planner/i1/status", { status: "needs_confirmation" });
+    await waitFor(() => expect(cell().querySelector(".planner-dot-confirm")).not.toBeNull());
+    expect(cell().querySelector(".planner-dot-new")).toBeNull();
+    expect(within(cell()).getByRole("combobox", { name: "Status" })).toHaveClass("planner-status-confirm");
+  });
+
+  it("keeps the old dot when the save is refused", async () => {
+    vi.mocked(api.post).mockRejectedValue(new ApiError(403, "viewers cannot change the planner"));
+    renderAt("/planner");
+    await screen.findByRole("table");
+    const r = rowOf("Not Interested prospect being called");
+    const cell = within(r).getAllByRole("cell")[7]!;
+    await userEvent.selectOptions(within(cell).getByRole("combobox", { name: "Status" }), "in_progress");
+    expect(await within(cell).findByRole("alert")).toHaveTextContent("Viewers cannot change the planner.");
+    expect(within(cell).getByRole("combobox", { name: "Status" })).toHaveValue("new");
+    expect(cell.querySelector(".planner-dot-new")).not.toBeNull();
+    expect(cell.querySelector(".planner-dot-progress")).toBeNull();
+  });
+
+  describe("under 1024px", () => {
+    let original: typeof window.matchMedia;
+    beforeEach(() => {
+      original = window.matchMedia;
+      window.matchMedia = vi.fn((q: string) => ({
+        matches: /max-width: (\d+)px/.test(q) ? 360 <= Number(/max-width: (\d+)px/.exec(q)![1]) : false,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      })) as unknown as typeof window.matchMedia;
+    });
+    afterEach(() => {
+      window.matchMedia = original;
+    });
+
+    it("shows each status's dot and word in the four-column phone grid", async () => {
+      serveList({ rows: inEvery, total: inEvery.length });
+      renderAt("/planner");
+      await screen.findByRole("table");
+      expect(within(grid()).getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["No", "Reported issue", "Priority", "Status"]);
+      for (const [title, tone, word] of expected) {
+        const cell = statusCell(title, 3);
+        expect(cell.querySelector(`.planner-dot-${tone}`)).not.toBeNull();
+        expect(cellText(cell)).toBe(word);
+      }
+      expect(grid().querySelectorAll(".planner-status-is-confirm")).toHaveLength(1);
+    });
+  });
+});
