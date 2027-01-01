@@ -169,7 +169,7 @@ phone row, and the panel's wording).
 ## Task 5 — Key on the area tabs line, and the screen check in both themes
 
 **Repo:** software-factory-view. **Depends on:** Task 3, Task 4.
-**Sub-issue:** #285.
+**Sub-issue:** #285. **Done:** implemented on `factory/285-colour-key`.
 
 A small key sits at the right end of the area tabs line: the words "Not
 started for", then the three waiting line colours from Task 2, labelled "1 to

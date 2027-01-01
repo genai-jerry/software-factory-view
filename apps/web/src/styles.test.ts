@@ -293,3 +293,43 @@ describe("styles.css Planner time waiting", () => {
     expect(rule(".planner-grid .planner-issue")).toContain("max-width: 26rem");
   });
 });
+
+describe("styles.css Planner waiting line key", () => {
+  /** The declarations of the rule whose selector is exactly `selector`, optionally indented. */
+  function rule(selector: string, indent = ""): string {
+    const esc = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const m = new RegExp(`(?:^|\\n)${indent}${esc}\\s*\\{([^}]*)\\}`).exec(css);
+    expect(m, `no rule ${selector}`).not.toBeNull();
+    return m![1]!;
+  }
+
+  it("sits at the right end of the tabs line in the dim text, and may wrap", () => {
+    const key = rule(".planner-key");
+    expect(key).toContain("margin: 0 0 0 auto");
+    expect(key).toContain("flex-wrap: wrap");
+    expect(key).toContain("color: var(--text-dim)");
+  });
+
+  it("draws each swatch in its band's line colour, the variable the rows use", () => {
+    const swatch = rule(".planner-key-swatch");
+    expect(swatch).toContain("width: 3px");
+    expect(swatch).toContain("background: var(--wait-line)");
+  });
+
+  it("wraps the key under the tabs below 1024px (D12)", () => {
+    const block = /@media \(max-width: 1023px\) \{[^@]*\.planner-bar \.planner-tabs \{ flex-basis: 100%; \}[^@]*/.exec(css)?.[0] ?? "";
+    expect(block).toMatch(/\.planner-key \{ margin-left: 0; flex-basis: 100%; \}/);
+  });
+});
+
+describe("styles.css Planner screen check (epic #279, Task 5)", () => {
+  it("cuts the title and the reporter at a fixed width on a desktop, so Status stays in view", () => {
+    const block = /@media \(min-width: 1024px\) \{\n  \.planner-grid \.planner-issue > a[^}]*\}\n[^}]*\}\n\}/.exec(css)?.[0] ?? "";
+    expect(block).toMatch(/\.planner-grid \.planner-issue > a, \.planner-grid \.planner-issue \.planner-cell-button \{ display: block; max-width: 18rem; overflow: hidden; text-overflow: ellipsis; \}/);
+    expect(block).toMatch(/\.planner-grid \.planner-by \{ display: block; max-width: 10rem; overflow: hidden; text-overflow: ellipsis; \}/);
+  });
+
+  it("gives the phone Status column room for a whole word beside the dot", () => {
+    expect(css).toContain(".planner-grid th:nth-child(4), .planner-grid .planner-status-cell { width: 7.25rem; }");
+  });
+});

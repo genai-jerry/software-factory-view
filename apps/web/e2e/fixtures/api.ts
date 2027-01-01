@@ -752,6 +752,13 @@ const availableModels = {
   listedAt: when,
 };
 
+/** The viewer's date `n` calendar days ago, YYYY-MM-DD, read from the local clock as the Planner does. */
+function reportedDaysAgo(n: number): string {
+  const now = new Date();
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 function plannerItem(over: Partial<PlannerItem> & { id: string; title: string }): PlannerItem {
   return {
     orgId: IDS.org,
@@ -783,6 +790,16 @@ const plannerItems: PlannerItem[] = [
     issue: { url: `https://github.com/${LONG_REPO}/issues/9`, number: 9, repo: LONG_REPO },
   }),
   plannerItem({ id: "pi-3", title: "A dark theme for the reminders page", kind: "idea", priority: "medium", projects: [], area: "" }),
+  // Planner colour coding (epic #279, design Task 5): a row in every status, and New rows in
+  // every waiting band. Their dates count back from today, so the bands do not drift with time.
+  plannerItem({ id: "pi-4", title: "Reminder emails show the wrong sender name", reportedOn: reportedDaysAgo(10) }),
+  plannerItem({ id: "pi-5", title: "Reminders for a cancelled booking still go out", priority: "medium", reportedOn: reportedDaysAgo(45) }),
+  plannerItem({ id: "pi-6", title: "The reminder log does not say who turned a reminder off", priority: "low", reportedOn: reportedDaysAgo(120) }),
+  plannerItem({ id: "pi-7", title: "A weekly digest of sent reminders", kind: "idea", status: "shaping", reportedOn: reportedDaysAgo(50), conversation: { id: "c-7", kind: "shape", title: "Weekly digest", startedBy: "tester", mine: true } }),
+  plannerItem({ id: "pi-8", title: "Why some reminders arrive twice", status: "shaping", reportedOn: reportedDaysAgo(50), conversation: { id: "c-8", kind: "investigate", title: "Reminders twice", startedBy: "tester", mine: true } }),
+  plannerItem({ id: "pi-9", title: "The quiet hours setting is saved for every customer", status: "needs_confirmation", reportedOn: reportedDaysAgo(120) }),
+  // Low priority: a dimmed Closed row's amber High word falls under 4.5:1 (since epic #210), a separate fix.
+  plannerItem({ id: "pi-10", title: "Reminder times ignore summer time", priority: "low", status: "closed", reportedOn: reportedDaysAgo(120) }),
 ];
 
 const plannerList: PlannerListPage = {
@@ -794,7 +811,7 @@ const plannerList: PlannerListPage = {
   page: 1,
   pageSize: 50,
   areas: [
-    { area: plannerItems[0]!.area, count: 2 },
+    { area: plannerItems[0]!.area, count: plannerItems.filter((i) => i.area && i.status !== "closed").length },
     { area: "", count: 1 },
   ],
   reporters: [...new Set(plannerItems.map((i) => i.reportedBy))],

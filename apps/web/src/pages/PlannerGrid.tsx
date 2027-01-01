@@ -5,7 +5,7 @@ import { api, ApiError } from "../api.js";
 import { Pager } from "../components/Pager.js";
 import { SegmentedTabs } from "../components/SegmentedTabs.js";
 import { Sheet } from "../components/Sheet.js";
-import { localToday, timeWaiting } from "../lib/planner-wait.js";
+import { localToday, timeWaiting, WAIT_BANDS } from "../lib/planner-wait.js";
 import { useIsBelowDesktop } from "../lib/screens.js";
 import {
   PLANNER_KINDS,
@@ -219,6 +219,7 @@ export function PlannerGrid({
             />
           </div>
         )}
+        <WaitKey />
         {(narrow || filtering) && (
           <div className="planner-toolbar">
             {narrow && (
@@ -808,6 +809,27 @@ function PickerCell<C extends string>({
  * The status dot (epic #279, design Task 3). Hidden from screen readers: the
  * word beside it already says the status, so colour is never the only signal.
  */
+/**
+ * The key to the waiting line (epic #279, design Task 5, D12/D13): plain words
+ * with three swatches, at the right end of the area tabs line, drawn whether or
+ * not there are tabs. Each swatch uses its band's `--wait-line` variable, so the
+ * key and the rows cannot drift apart. The words carry the meaning, so the
+ * swatches are hidden from screen readers.
+ */
+function WaitKey() {
+  return (
+    <p className="planner-key">
+      <span className="planner-key-title">Not started for</span>
+      {WAIT_BANDS.map((b) => (
+        <span key={b.band} className={`planner-key-item planner-wait-${b.band}`}>
+          <span className="planner-key-swatch" aria-hidden="true" />
+          {b.label}
+        </span>
+      ))}
+    </p>
+  );
+}
+
 function StatusDot({ status }: { status: PlannerStatus }) {
   return <span className={`planner-dot planner-dot-${statusTone(status)}`} aria-hidden="true" />;
 }
@@ -892,7 +914,15 @@ function GridRow({
           </Link>
         ) : null}
       </td>
-      <td className="planner-issue">{writer ? <TitleCell row={row} onSaved={onSaved} /> : <Link to={to}>{row.title}</Link>}</td>
+      <td className="planner-issue">
+        {writer ? (
+          <TitleCell row={row} onSaved={onSaved} />
+        ) : (
+          <Link to={to} title={row.title}>
+            {row.title}
+          </Link>
+        )}
+      </td>
       <td>
         <WorkCell item={row} writer={writer} />
       </td>
@@ -903,7 +933,11 @@ function GridRow({
           PLANNER_KIND_LABEL[row.kind]
         )}
       </td>
-      <td>{row.reportedBy}</td>
+      <td>
+        <span className="planner-by" title={row.reportedBy}>
+          {row.reportedBy}
+        </span>
+      </td>
       <td className="planner-date">
         <span className="planner-date-on">{formatReportedOn(row.reportedOn)}</span>
         {/* Always there, empty when there is no wait, so every row has one shape (D9). */}
