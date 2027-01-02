@@ -44,6 +44,20 @@
   --ok-bg: #16301f;
   --ok-fg: #8fd4ab;
   --overlay: rgba(0, 0, 0, 0.55);
+  /* Planner status dots and time-waiting colours (epic #279, design D4, D5). */
+  --status-new: #8a98a5;
+  --status-shaping: #a98bd6;
+  --status-progress: #5b9bdc;
+  --status-confirm: #e8c66a;
+  --status-confirm-fg: #e8c66a;
+  --status-confirm-bg: #3a2f16;
+  --status-closed: #5fbf88;
+  --wait-1-line: #6b5443;
+  --wait-2-line: #b8713f;
+  --wait-3-line: #e8743b;
+  --wait-1-fg: #b8a08c;
+  --wait-2-fg: #dba273;
+  --wait-3-fg: #f59a6c;
   --space: 0.5rem;
   --target: 44px;
   /* The bottom nav's height, safe area excluded (design D3). Sticky bars sit on top of it. */
@@ -88,6 +102,20 @@
   --ok-bg: #e2f5e9;
   --ok-fg: #175c34;
   --overlay: rgba(15, 20, 24, 0.35);
+  /* Planner status dots and time-waiting colours (epic #279, design D4, D5). */
+  --status-new: #6b7783;
+  --status-shaping: #6f4fa3;
+  --status-progress: #2c6cab;
+  --status-confirm: #6d5108;
+  --status-confirm-fg: #6d5108;
+  --status-confirm-bg: #fbedc4;
+  --status-closed: #1e7a44;
+  --wait-1-line: #dcc3ae;
+  --wait-2-line: #cc8a58;
+  --wait-3-line: #b2481a;
+  --wait-1-fg: #77604d;
+  --wait-2-fg: #8f4d1a;
+  --wait-3-fg: #9c3a0e;
   color-scheme: light;
 }
 
@@ -120,6 +148,20 @@
     --ok-bg: #e2f5e9;
     --ok-fg: #175c34;
     --overlay: rgba(15, 20, 24, 0.35);
+    /* Planner status dots and time-waiting colours (epic #279, design D4, D5). */
+    --status-new: #6b7783;
+    --status-shaping: #6f4fa3;
+    --status-progress: #2c6cab;
+    --status-confirm: #6d5108;
+    --status-confirm-fg: #6d5108;
+    --status-confirm-bg: #fbedc4;
+    --status-closed: #1e7a44;
+    --wait-1-line: #dcc3ae;
+    --wait-2-line: #cc8a58;
+    --wait-3-line: #b2481a;
+    --wait-1-fg: #77604d;
+    --wait-2-fg: #8f4d1a;
+    --wait-3-fg: #9c3a0e;
     color-scheme: light;
   }
 }
@@ -1870,7 +1912,7 @@ a.chip-link:hover { text-decoration: underline; }
 .planner-grid tbody tr:hover { background: var(--bg-raised); }
 .planner-grid td a { color: inherit; }
 .planner-grid .planner-no { text-align: right; width: 3.5rem; }
-.planner-grid .planner-issue { max-width: 28rem; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.planner-grid .planner-issue { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .planner-grid .planner-comments { max-width: 24rem; }
 /* Editing in place (epic #252, Task 6): the cell's control looks like the cell until it is used. */
 .planner-grid .planner-cell-button { all: unset; cursor: text; display: block; overflow: hidden; text-overflow: ellipsis; }
@@ -1913,12 +1955,13 @@ a.chip-link:hover { text-decoration: underline; }
   .planner-head .planner-search { order: 1; flex: 1 1 11rem; max-width: none; }
   .planner-head .planner-more { margin-left: 0; }
   .planner-bar .planner-tabs { flex-basis: 100%; }
+  .planner-key { margin-left: 0; flex-basis: 100%; }
   .planner-grid .planner-entry { display: none; }
   .planner-grid { table-layout: fixed; }
   .planner-grid th, .planner-grid td { white-space: normal; padding: 0.4rem 0.4rem; overflow-wrap: anywhere; }
   .planner-grid th:nth-child(1), .planner-grid .planner-no { width: 2.75rem; }
   .planner-grid th:nth-child(3), .planner-grid .planner-priority-cell { width: 5rem; }
-  .planner-grid th:nth-child(4), .planner-grid .planner-status-cell { width: 6.25rem; }
+  .planner-grid th:nth-child(4), .planner-grid .planner-status-cell { width: 7.25rem; }
   .planner-grid .planner-issue { max-width: none; }
   .planner-grid .planner-issue a { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .planner-grid .planner-row-tap { cursor: pointer; }
@@ -1938,6 +1981,47 @@ a.chip-link:hover { text-decoration: underline; }
 /* The text takes the warn pair's ink: bare amber is below the contrast floor on the light theme. */
 .planner-priority-high { border-color: var(--amber); color: var(--warn-fg); }
 .planner-status-closed { opacity: 0.75; }
+/* Status dot beside the status word (epic #279, design Task 3). The dot takes its tone's
+   colour; the word keeps its own, so colour is never the only signal. */
+.planner-status { display: inline-flex; align-items: center; gap: 0.35rem; }
+.planner-dot { flex: none; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: currentColor; }
+.planner-dot-new { background: transparent; border: 1.5px solid var(--status-new); box-sizing: border-box; }
+.planner-dot-shaping { color: var(--status-shaping); }
+.planner-dot-progress { color: var(--status-progress); }
+.planner-dot-confirm { color: var(--status-confirm); }
+.planner-dot-closed { color: var(--status-closed); }
+.planner-status-is-new { color: var(--text-dim); }
+/* Needs confirmation is the only filled label: on the word for a viewer and a phone, on the picker for a member. */
+.planner-status-is-confirm:not(.planner-status-picker) { background: var(--status-confirm-bg); color: var(--status-confirm-fg); border-radius: 999px; padding: 0 0.45rem; }
+/* Time waiting on New rows (epic #279, design Task 4). The line is an inset shadow in the
+   first cell, so it adds no width (D8); the Reported cell always keeps room for two short
+   lines, so every row is one height (D9), and gets a fixed width the Reported issue column gives up (D10). */
+.planner-wait-1 { --wait-line: var(--wait-1-line); --wait-fg: var(--wait-1-fg); }
+.planner-wait-2 { --wait-line: var(--wait-2-line); --wait-fg: var(--wait-2-fg); }
+.planner-wait-3 { --wait-line: var(--wait-3-line); --wait-fg: var(--wait-3-fg); }
+.planner-grid tr.planner-wait > td:first-child { box-shadow: inset 3px 0 0 var(--wait-line, transparent); }
+.planner-grid .planner-date { width: 8rem; line-height: 1.15; }
+.planner-date-on, .planner-wait-text { display: block; }
+.planner-wait-text { font-size: 0.72rem; min-height: 1.15em; color: var(--wait-fg); }
+/* The key to the waiting line (epic #279, Task 5, D12): right end of the area tabs line; wraps under the tabs below 1024px. */
+.planner-key { margin: 0 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem 0.6rem; font-size: 0.8rem; color: var(--text-dim); }
+.planner-key-item { white-space: nowrap; }
+.planner-key-swatch { display: inline-block; width: 3px; height: 0.9rem; margin-right: 0.3rem; background: var(--wait-line); vertical-align: middle; }
+/* The laptop check (epic #279, Task 5): the max-width on the Reported issue cell never bound,
+   because a table cell grows to its content. So the title and the reporter's name are cut with
+   "…" on an element inside the cell, which keeps the Status column in view at 1280px with the
+   left menu hidden. Below 1024px the four-column grid clamps the title on its own. */
+@media (min-width: 1024px) {
+  .planner-grid .planner-issue > a, .planner-grid .planner-issue .planner-cell-button { display: block; max-width: 18rem; overflow: hidden; text-overflow: ellipsis; }
+  .planner-grid .planner-by { display: block; max-width: 10rem; overflow: hidden; text-overflow: ellipsis; }
+}
+/* The phone check (epic #279, Task 5): with the dot before it, "Investigating" and the filled
+   "Needs confirmation" broke mid-word in a 6.25rem Status column. It is 7.25rem now, and the
+   label's fill hugs the words a little closer, so each word stays whole. */
+@media (max-width: 1023px) {
+  .planner-status-is-confirm:not(.planner-status-picker) { padding: 0 0.25rem; }
+}
+.planner-grid .planner-cell-select.planner-status-confirm { background: var(--status-confirm-bg); color: var(--status-confirm-fg); border-radius: 999px; padding-left: 0.45rem; padding-right: 0.45rem; }
 .planner-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.35rem 0.75rem; margin: 0 0 1rem; }
 .planner-fields dt { color: var(--text-dim); }
 .planner-fields dd { margin: 0; overflow-wrap: anywhere; }

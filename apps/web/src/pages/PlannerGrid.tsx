@@ -5,6 +5,7 @@ import { api, ApiError } from "../api.js";
 import { Pager } from "../components/Pager.js";
 import { SegmentedTabs } from "../components/SegmentedTabs.js";
 import { Sheet } from "../components/Sheet.js";
+import { localToday, timeWaiting, WAIT_BANDS } from "../lib/planner-wait.js";
 import { useIsBelowDesktop } from "../lib/screens.js";
 import {
   PLANNER_KINDS,
@@ -22,6 +23,7 @@ import {
   itemStatuses,
   plannerTabs,
   selectedTab,
+  statusTone,
   type PlannerTab,
 } from "../lib/planner.js";
 import { WorkCell } from "./PlannerStart.js";
@@ -171,11 +173,14 @@ export function PlannerGrid({
     const merge = (rows: PlannerRow[]) => rows.map((r) => (r.id === saved.id ? { ...r, ...saved, commentLines: r.commentLines, latestComment: r.latestComment } : r));
     setPinned((p) => ({ ...p, top: merge(p.top), bottom: merge(p.bottom) }));
   }
+  // The viewer's date today, read once per render so every row agrees on it (epic #279, design Task 4).
+  const today = localToday();
   const rowOf = (row: PlannerRow, pinnedRow: boolean) => (
     <GridRow
       key={row.id}
       row={row}
       search={search}
+      today={today}
       writer={canWritePlanner(roleOf(row.orgId))}
       narrow={narrow}
       pinned={pinnedRow}
@@ -214,6 +219,7 @@ export function PlannerGrid({
             />
           </div>
         )}
+        <WaitKey />
         {(narrow || filtering) && (
           <div className="planner-toolbar">
             {narrow && (
@@ -761,6 +767,7 @@ function PickerCell<C extends string>({
   options,
   change,
   onSaved,
+  className,
 }: {
   row: PlannerRow;
   label: string;
@@ -768,13 +775,15 @@ function PickerCell<C extends string>({
   options: ReadonlyArray<{ code: C; label: string }>;
   change: (code: C) => CellChange;
   onSaved?: (item: PlannerItem) => void;
+  /** Added to the select's class: the Status cell's Needs confirmation fill (design D7). */
+  className?: string;
 }) {
   const save = useCellSave(row, onSaved);
   const [pending, setPending] = useState<C | null>(null);
   return (
     <>
       <select
-        className="planner-cell-select"
+        className={className ? `planner-cell-select ${className}` : "planner-cell-select"}
         aria-label={label}
         value={pending ?? value}
         disabled={save.isPending}
@@ -796,9 +805,49 @@ function PickerCell<C extends string>({
   );
 }
 
+/**
+ * The status dot (epic #279, design Task 3). Hidden from screen readers: the
+ * word beside it already says the status, so colour is never the only signal.
+ */
+/**
+ * The key to the waiting line (epic #279, design Task 5, D12/D13): plain words
+ * with three swatches, at the right end of the area tabs line, drawn whether or
+ * not there are tabs. Each swatch uses its band's `--wait-line` variable, so the
+ * key and the rows cannot drift apart. The words carry the meaning, so the
+ * swatches are hidden from screen readers.
+ */
+function WaitKey() {
+  return (
+    <p className="planner-key">
+      <span className="planner-key-title">Not started for</span>
+      {WAIT_BANDS.map((b) => (
+        <span key={b.band} className={`planner-key-item planner-wait-${b.band}`}>
+          <span className="planner-key-swatch" aria-hidden="true" />
+          {b.label}
+        </span>
+      ))}
+    </p>
+  );
+}
+
+function StatusDot({ status }: { status: PlannerStatus }) {
+  return <span className={`planner-dot planner-dot-${statusTone(status)}`} aria-hidden="true" />;
+}
+
+/** A read-only status: the dot, then the word (viewer's wide cell and every phone cell). */
+function StatusText({ row }: { row: PlannerRow }) {
+  return (
+    <span className={`planner-status planner-status-is-${statusTone(row.status)}`}>
+      <StatusDot status={row.status} />
+      {itemStatusLabel(row)}
+    </span>
+  );
+}
+
 function GridRow({
   row,
   search,
+  today,
   writer,
   narrow = false,
   pinned = false,
@@ -806,6 +855,8 @@ function GridRow({
 }: {
   row: PlannerRow;
   search: string;
+  /** The viewer's date today, YYYY-MM-DD; the time waiting counts to it (design D1, D2). */
+  today: string;
   writer: boolean;
   /** Under 1024px: four plain cells, and a tap on the row opens the panel (D10). */
   narrow?: boolean;
@@ -816,11 +867,16 @@ function GridRow({
   const to = `/planner/${row.id}${search}`;
   const navigate = useNavigate();
   const comment = commentCellText(row);
-  const rowClass = `planner-status-${row.status}${pinned ? " planner-row-new" : ""}`;
+  // A New row that has waited 7 days or more carries its band: the left line
+  // in the first cell (D8), and the words under the Reported date (D9).
+  const wait = timeWaiting(row, today);
+  const rowClass = `planner-status-${row.status}${pinned ? " planner-row-new" : ""}${wait ? ` planner-wait planner-wait-${wait.band}` : ""}`;
+  const band = wait ? String(wait.band) : undefined;
   if (narrow) {
     return (
       <tr
         className={`${rowClass} planner-row-tap`}
+        data-wait-band={band}
         onClick={(e) => {
           // The title is a link for the keyboard; a tap on it navigates once, through the link.
           if (e.target instanceof Element && e.target.closest("a")) return;
@@ -829,17 +885,23 @@ function GridRow({
       >
         <td className="planner-no">{row.sheetNumber}</td>
         <td className="planner-issue">
-          <Link to={to}>{row.title}</Link>
+          <Link to={to}>
+            {row.title}
+            {/* No Reported column on a phone, so the words reach a screen reader here (D11). */}
+            {wait && <span className="sr-only">, {wait.text}</span>}
+          </Link>
         </td>
         <td className="planner-priority-cell">
           <span className={`planner-priority planner-priority-${row.priority}`}>{PLANNER_PRIORITY_LABEL[row.priority]}</span>
         </td>
-        <td className="planner-status-cell">{itemStatusLabel(row)}</td>
+        <td className="planner-status-cell">
+          <StatusText row={row} />
+        </td>
       </tr>
     );
   }
   return (
-    <tr className={rowClass}>
+    <tr className={rowClass} data-wait-band={band}>
       <td className="planner-no">
         {row.sheetNumber ? (
           <Link to={to} aria-label={`Open number ${row.sheetNumber}`}>
@@ -852,7 +914,15 @@ function GridRow({
           </Link>
         ) : null}
       </td>
-      <td className="planner-issue">{writer ? <TitleCell row={row} onSaved={onSaved} /> : <Link to={to}>{row.title}</Link>}</td>
+      <td className="planner-issue">
+        {writer ? (
+          <TitleCell row={row} onSaved={onSaved} />
+        ) : (
+          <Link to={to} title={row.title}>
+            {row.title}
+          </Link>
+        )}
+      </td>
       <td>
         <WorkCell item={row} writer={writer} />
       </td>
@@ -863,8 +933,16 @@ function GridRow({
           PLANNER_KIND_LABEL[row.kind]
         )}
       </td>
-      <td>{row.reportedBy}</td>
-      <td className="planner-date">{formatReportedOn(row.reportedOn)}</td>
+      <td>
+        <span className="planner-by" title={row.reportedBy}>
+          {row.reportedBy}
+        </span>
+      </td>
+      <td className="planner-date">
+        <span className="planner-date-on">{formatReportedOn(row.reportedOn)}</span>
+        {/* Always there, empty when there is no wait, so every row has one shape (D9). */}
+        <span className="planner-wait-text">{wait?.text ?? ""}</span>
+      </td>
       <td>
         {writer ? (
           <PickerCell row={row} label="Priority" value={row.priority} options={PLANNER_PRIORITIES} change={(priority) => ({ priority })} onSaved={onSaved} />
@@ -874,9 +952,21 @@ function GridRow({
       </td>
       <td>
         {writer ? (
-          <PickerCell row={row} label="Status" value={row.status} options={itemStatuses(row)} change={(status) => ({ status })} onSaved={onSaved} />
+          // The dot and the fill follow the saved status, so a refused save shows the old look (D7).
+          <span className={`planner-status planner-status-picker planner-status-is-${statusTone(row.status)}`}>
+            <StatusDot status={row.status} />
+            <PickerCell
+              row={row}
+              label="Status"
+              value={row.status}
+              options={itemStatuses(row)}
+              change={(status) => ({ status })}
+              onSaved={onSaved}
+              className={row.status === "needs_confirmation" ? "planner-status-confirm" : undefined}
+            />
+          </span>
         ) : (
-          itemStatusLabel(row)
+          <StatusText row={row} />
         )}
       </td>
       <td className="planner-comments">
